@@ -193,9 +193,11 @@ See `docs/ARCHITECTURE.md` for detailed data flow diagrams.
   - This removed the Angular ceiling (`@angular/compiler-cli` peer `<6.0`) that blocked the
     TypeScript upgrade.
 - **The workspace runs TypeScript 6.0.3** (from 5.8.3; scope + evidence:
-  `../docs/deepkit/typescript-6-migration.md` in the app repo). TS 6.x is the FINAL JS-based
-  TypeScript line (7.x is Go-native with no transformer host — typescript-go#516), so this pin
-  outlives upstream releases; do not bump `typescript` to 7.x, it cannot run the type-compiler.
+  `../docs/02-platform/deepkit/typescript-6-migration.md` in the app repo). TS 6.x is the FINAL
+  JS-based TypeScript line. 7.x is Go-native and runs no transformer inside `tsc`, and upstream
+  says it never will (microsoft/TypeScript#63771). Do not bump `typescript` to 7.x: it cannot
+  run the type-compiler. The way to 7.x is reflection as a step before any emitter:
+  `../docs/02-platform/deepkit/typescript-7-plan.md` in the app repo.
   `tsconfig.base.json` carries `"ignoreDeprecations": "6.0"` (moduleResolution `node` is
   deprecated-as-error in 6.0) and `"types": ["node"]` (TS 6 no longer auto-includes
   `@types/*`; packages that need more declare their own `types`).

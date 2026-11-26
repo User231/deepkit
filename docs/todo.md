@@ -48,7 +48,7 @@ Landed and verified (see `CHANGELOG.md` for the full v2 record):
 
 | Item | Status |
 |------|--------|
-| **TypeScript 7 (Go) transformer** ([#658](https://github.com/deepkit/deepkit-framework/issues/658)) | The one live workstream. TS7 has no transformer host, and reflection IS a `before` transformer — the fork stays pinned to TS 6.0.3 until a TS7/Go path emits `__type` provably. Gate any TS bump on emitted `__type` in `dist/`, never on the version number. |
+| **TypeScript 7: reflection leaves `tsc`** ([#658](https://github.com/deepkit/deepkit-framework/issues/658)) | The one live workstream; plan written 2026-11-26, nothing built. TS 7 runs no transformer inside `tsc`, and upstream says it never will (microsoft/TypeScript#63771). Reflection becomes a source-to-source step before any type-erasing emitter, as `DeepkitLoader` already is. Four steps: TS 7 type-checks while TS 6 emits; every emit path (ts-node, `build:dist`, this fork's own build) moves onto the loader shape and the `tsc` patch is deleted; the compiler moves to the TS 7.1 JS API after 7.1 final; TS 6 is dropped. Plan, the 7.1 API inventory and the open questions: `../docs/02-platform/deepkit/typescript-7-plan.md` in the app repo. Until step 2 lands the fork stays on TS 6.0.3. Gate any TS bump on emitted `__type` in `dist/`, never on the version number. |
 
 ## Known Remaining Work (optional, not scheduled)
 
