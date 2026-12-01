@@ -159,6 +159,30 @@ test('executeCommand 2', async () => {
     expect(await app(['show-users', '--user', 'Peter', '--user', 'John'])).toEqual({ code: 0, output: 'showUsers Peter,John' });
 });
 
+test('an array argument takes every remaining positional value', async () => {
+    const app = simpleApp([
+        function reopen(ids: string[], logger: Logger) {
+            logger.log(`reopen ${ids.join('+')}`);
+        },
+        function move(target: string, ids: number[], dry: boolean = false, logger: Logger) {
+            logger.log(`move ${ids.join('+')} to ${target} ${dry}`);
+        },
+    ]);
+
+    expect(await app(['reopen', 'a'])).toEqual({ code: 0, output: 'reopen a' });
+    expect(await app(['reopen', 'a', 'b', 'c'])).toEqual({ code: 0, output: 'reopen a+b+c' });
+    expect(await app(['move', 'x', '1', '2', '--dry'])).toEqual({ code: 0, output: 'move 1+2 to x true' });
+
+    // None given: required, as any other argument.
+    const none = await app(['reopen']);
+    expect(none.code).toBe(1);
+    expect(none.output).toContain('Value is required');
+
+    const invalid = await app(['move', 'x', '1', 'nope']);
+    expect(invalid.code).toBe(1);
+    expect(invalid.output).toContain('Invalid value for argument ids');
+});
+
 test('executeCommand 3', async () => {
     const app = simpleApp([
         function showUser(name: string & Flag<{ char: 'n' }>, logger: Logger) {

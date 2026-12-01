@@ -702,10 +702,17 @@ async function runCommand(
             continue;
         }
         const id = getActualCliParameterName(parameter);
-        let raw = parsedArgs[id];
+        let raw: string | boolean | string[] | undefined = parsedArgs[id];
         if (parameter.kind === 'argument') {
-            raw = positionalArguments[positionalIndex];
-            positionalIndex++;
+            if (parameter.type.kind === ReflectionKind.array) {
+                // An array argument takes every remaining positional value; none left = not given.
+                const rest = positionalArguments.slice(positionalIndex);
+                raw = rest.length ? rest : undefined;
+                positionalIndex = positionalArguments.length;
+            } else {
+                raw = positionalArguments[positionalIndex];
+                positionalIndex++;
+            }
         }
 
         try {
