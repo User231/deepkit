@@ -10,9 +10,10 @@
 
 Tracked in [`docs/todo.md`](todo.md):
 
-- **Active:** the TypeScript 7 (Go) transformer — reflection needs a `before` transformer
-  host, which TS7 as shipped does not have; the workspace stays pinned to TS 6.0.3 until a
-  TS7 path provably emits `__type`.
+- **Active:** TypeScript 7 by moving reflection out of `tsc`. TS 7 runs no transformer
+  inside `tsc`, and upstream says it never will. Reflection becomes a step before any
+  type-erasing emitter. The workspace stays on TS 6.0.3 until that path provably emits
+  `__type`.
 - **Optional / unscheduled:** cross-runtime CI; BSON deserialize perf ceiling. (`CompilerContext`
   is gone since 2026-11-17: `workflow`, `http` and `injector` are built with the JIT.)
 - Otherwise: fix what consumers surface, with tests, per the quality gates in

@@ -31,7 +31,7 @@ deliberately dropped the rest. Summary so nobody re-derives intent from the old 
 
 ## Still planned
 
-- **TypeScript 7 (Go) transformer** — the one live workstream; see
+- **TypeScript 7: reflection leaves `tsc`** — the one live workstream; see
   [`docs/todo.md`](todo.md) § Active Work.
 - Optional, unscheduled (`CompilerContext` is gone since 2026-11-17 — `workflow`, `http` and
   `injector` are built with the JIT): cross-runtime CI; BSON deserialize perf
