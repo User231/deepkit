@@ -354,9 +354,17 @@ export function getConfigResolver(
         );
     }
 
+    // The transformer asks once per node it looks at, and the answer for a path
+    // never changes: this resolver is the cached one of its tsconfig.json, and
+    // matching compiles every glob of `reflection` and `exclude` again.
+    const matched = new Map<string, MatchResult>();
     const match = (path: string) => {
-        const mode = reflectionModeMatcher(config, path);
-        return { mode, tsConfigPath };
+        let result = matched.get(path);
+        if (!result) {
+            result = { mode: reflectionModeMatcher(config, path), tsConfigPath };
+            matched.set(path, result);
+        }
+        return result;
     };
 
     return (cache[tsConfigPath] = { config: resolvedConfig, match });

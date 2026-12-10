@@ -100,7 +100,7 @@ import {
     isNodeWithLocals,
     serializeEntityNameAsExpression,
 } from './reflection-ast.js';
-import { Resolver } from './resolver.js';
+import { ModuleResolutionCaches, Resolver } from './resolver.js';
 import { SourceFile } from './ts-types.js';
 
 const {
@@ -564,6 +564,13 @@ export class Cache {
     globalSourceFiles?: SourceFile[];
 
     /**
+     * Module resolution outlives `tick()`: what a name resolves to does not
+     * grow with the number of files read, and `Resolver` checks an answer
+     * against the disk where it could have gone stale.
+     */
+    moduleResolution = new ModuleResolutionCaches();
+
+    /**
      * Signals the cache to check if it needs to be cleared.
      */
     tick() {
@@ -650,7 +657,7 @@ export class ReflectionTransformer implements CustomTransformer {
         // compilerHost has no internal cache and is cheap to build, so no cache needed.
         // Resolver loads SourceFile which has cache implemented.
         this.host = createCompilerHost(this.compilerOptions);
-        this.resolver = new Resolver(this.compilerOptions, this.host, this.cache.sourceFiles, fileName => this.cache.onSourceFile?.(fileName));
+        this.resolver = new Resolver(this.compilerOptions, this.host, this.cache.sourceFiles, fileName => this.cache.onSourceFile?.(fileName), this.cache.moduleResolution);
         this.parseConfigHost = {
             useCaseSensitiveFileNames: true,
             fileExists: (path: string) => this.host.fileExists(path),
@@ -782,6 +789,7 @@ export class ReflectionTransformer implements CustomTransformer {
         // ConfigResolver resolves the whole config.
         // Since this.compilerOptions was already passed to Resolver, we update its values by reference.
         Object.assign(this.compilerOptions, configResolver.config.compilerOptions);
+        this.resolver.compilerOptionsChanged();
 
         if (reflection.mode === 'never') {
             debug(`Transform file with reflection=${reflection.mode} took ${Date.now() - start}ms (${this.getModuleType()}) ${sourceFile.fileName} via config ${reflection.tsConfigPath || 'none'}.`);
@@ -3663,6 +3671,7 @@ export class DeclarationTransformer extends ReflectionTransformer {
         // ConfigResolver resolves the whole config.
         // Since this.compilerOptions was already passed to Resolver, we update its values by reference.
         Object.assign(this.compilerOptions, configResolver.config.compilerOptions);
+        this.resolver.compilerOptionsChanged();
 
         if (reflection.mode === 'never') return sourceFile;
 
