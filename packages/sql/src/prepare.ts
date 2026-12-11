@@ -17,6 +17,12 @@ export interface PreparedField {
     columnNameEscaped: string; // .e.g `{column}`
     columnEscapedWithTable: string; // .e.g `user`.`{column}`
     sqlTypeCast: SqlTypeCast;
+    /**
+     * The cast of a placeholder that binds a whole COLUMN of this field's values as one array
+     * (`$1::bigint[]`), where the platform can write a bulk upsert that way; undefined where it
+     * cannot, or where a value of this type is not written the same inside an array.
+     */
+    sqlArrayTypeCast?: SqlTypeCast;
 }
 
 export interface PreparedEntity {
@@ -72,6 +78,7 @@ export function getPreparedEntity(adapter: PreparedAdapter, entity: ReflectionCl
             columnNameEscaped,
             columnEscapedWithTable,
             sqlTypeCast: adapter.platform.getSqlTypeCaster(type),
+            sqlArrayTypeCast: adapter.platform.getSqlArrayTypeCaster(type),
         };
         fieldMap[property.name] = field;
         fields.push(field);

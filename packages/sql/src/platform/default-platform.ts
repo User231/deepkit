@@ -165,11 +165,18 @@ export interface TypeMapping {
  * Dialect-agnostic description of an upsert, assembled by the query resolver and turned into
  * dialect SQL by {@link DefaultPlatform.getUpsertSQL}. All identifiers are already escaped; the
  * value tuples already carry placeholders + type casts. `updateColumns` empty ⇒ ignore-on-conflict.
+ *
+ * The rows come in ONE of two shapes. `valueTuples`: a tuple of placeholders per row, a bind
+ * parameter per value. `columnArrays`: one cast placeholder per COLUMN, each bound to the array
+ * of that column's values (`$1::bigint[]`) — the rows are then read with `unnest`, the statement
+ * has as many parameters as columns whatever the row count, and its text never changes. Only a
+ * platform that answers {@link DefaultPlatform.getSqlArrayTypeCaster} is ever handed the second.
  */
 export interface UpsertSpec {
     tableNameEscaped: string;
     columns: string[];
     valueTuples: string[];
+    columnArrays?: string[];
     conflictColumns: string[];
     updateColumns: string[];
     guard: { column: string; op: string }[];
@@ -200,6 +207,19 @@ export abstract class DefaultPlatform {
      * statements along this so a big row set never becomes a statement the driver mangles.
      */
     public maxBindParams: number = 65535;
+
+    /**
+     * Whether a multi-row upsert binds one ARRAY per column instead of one parameter per value,
+     * where every column it writes has an array cast ({@link getSqlArrayTypeCaster}). The switch
+     * exists to get the per-value statement back on a platform that has the array form.
+     */
+    public upsertFromArrays: boolean = true;
+
+    /**
+     * How many rows one array-bound upsert statement carries. The bind-parameter ceiling does not
+     * apply to it (its parameters are the columns), so this bounds the statement's size instead.
+     */
+    public maxArrayUpsertRows: number = 5000;
 
     applyLimitAndOffset(sql: Sql, limit?: number, offset?: number): void {
         if (limit !== undefined) sql.append('LIMIT ' + this.quoteValue(limit));
@@ -586,6 +606,16 @@ export abstract class DefaultPlatform {
         return noopSqlTypeCaster;
     }
 
+    /**
+     * The cast of a placeholder bound to an ARRAY of values of `type` — a whole column of a bulk
+     * write as one parameter. Undefined (the default) where the dialect has no such form, and
+     * for every type whose value the driver does not write inside an array exactly as it writes
+     * it alone: the writer then keeps one parameter per value.
+     */
+    getSqlArrayTypeCaster(type: Type): ((placeholder: string) => string) | undefined {
+        return undefined;
+    }
+
     getTableIdentifier(schema: ReflectionClass<any>): string {
         const collectionName = this.namingStrategy.getTableName(schema);
 
@@ -614,7 +644,7 @@ export abstract class DefaultPlatform {
      * `... DO UPDATE SET c = EXCLUDED.c WHERE EXCLUDED.g <op> table.g`.
      */
     protected buildOnConflictUpsert(spec: UpsertSpec): string {
-        const { tableNameEscaped, columns, valueTuples, conflictColumns, updateColumns, guard } = spec;
+        const { tableNameEscaped, columns, valueTuples, columnArrays, conflictColumns, updateColumns, guard } = spec;
 
         let action: string;
         if (updateColumns.length === 0) {
@@ -630,9 +660,14 @@ export abstract class DefaultPlatform {
             action = `DO UPDATE SET ${set}${where}`;
         }
 
+        // `unnest` of several arrays is a row per position: the columns in the order they are named.
+        const source = columnArrays
+            ? `SELECT * FROM unnest(${columnArrays.join(', ')})`
+            : `VALUES ${valueTuples.join(', ')}`;
+
         return (
             `INSERT INTO ${tableNameEscaped} (${columns.join(', ')}) ` +
-            `VALUES ${valueTuples.join(', ')} ` +
+            `${source} ` +
             `ON CONFLICT (${conflictColumns.join(', ')}) ${action}`
         );
     }

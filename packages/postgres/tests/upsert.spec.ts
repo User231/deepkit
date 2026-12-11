@@ -252,6 +252,9 @@ test('splits a multi-row upsert that exceeds the driver bind-parameter limit', a
 
     const database = await databaseFactory([Row]);
     try {
+        // A parameter per value: the form the ceiling applies to (a set of these types would
+        // otherwise go as one array per column — upsert-arrays.spec.ts).
+        database.adapter.platform.upsertFromArrays = false;
         // 6575 rows x 12 columns = 78900 bind parameters — past Postgres' 65535.
         const rows = Array.from({ length: 6575 }, (_, i) => ({
             id: String(i),

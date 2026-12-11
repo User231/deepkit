@@ -73,6 +73,47 @@ function escapeLiteral(value: any): string {
     return escaped;
 }
 
+/**
+ * The column types a bulk upsert binds as ONE array per column. A value of each is written by
+ * node-postgres inside an array exactly as it is written alone — its text, read by the type's
+ * own input function — so the row that reaches the table is the same either way. Not here, and
+ * so written one parameter per value: `uuid` (bound alone as 16 raw bytes, which the text of an
+ * array element cannot carry), a column that is itself an array (`unnest` would flatten it), and
+ * every type this list does not know.
+ */
+const ARRAY_BOUND_TYPES = new Set([
+    'text',
+    'varchar',
+    'character varying',
+    'char',
+    'character',
+    'smallint',
+    'integer',
+    'int',
+    'bigint',
+    'real',
+    'double precision',
+    'numeric',
+    'decimal',
+    'boolean',
+    'json',
+    'jsonb',
+    'date',
+    'timestamp',
+    'timestamptz',
+    'timestamp without time zone',
+    'timestamp with time zone',
+    'bytea',
+]);
+
+/** `varchar(255)` → `varchar`: the type's name without its modifier. */
+function sqlTypeName(sqlType: string): string {
+    return sqlType
+        .replace(/\([^)]*\)/, '')
+        .trim()
+        .toLowerCase();
+}
+
 export class PostgresPlaceholderStrategy extends SqlPlaceholderStrategy {
     override getPlaceholder() {
         return '$' + ++this.offset;
@@ -142,6 +183,17 @@ export class PostgresPlatform extends DefaultPlatform {
         if (!dbType) return super.getSqlTypeCaster(type);
 
         return (placeholder: string) => placeholder + '::' + dbType.sqlType;
+    }
+
+    override getSqlArrayTypeCaster(type: Type): ((placeholder: string) => string) | undefined {
+        if (isReferenceType(type)) {
+            type = ReflectionClass.from(type).getPrimary().type;
+        }
+
+        const dbType = this.getTypeMapping(type);
+        if (!dbType || !ARRAY_BOUND_TYPES.has(sqlTypeName(dbType.sqlType))) return undefined;
+
+        return (placeholder: string) => placeholder + '::' + dbType.sqlType + '[]';
     }
 
     override getAggregateSelect(tableName: string, property: ReflectionProperty, func: string) {
