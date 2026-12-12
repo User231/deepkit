@@ -251,6 +251,15 @@ export class PostgresPlatform extends DefaultPlatform {
         return (column.type || 'INTEGER') + column.getSizeDefinition();
     }
 
+    /**
+     * The PRIMARY KEY constraint's name: the one read from the database, else the
+     * name PostgreSQL gives an unnamed one (`<table>_pkey`) — which is what the
+     * `PRIMARY KEY (…)` of this platform's CREATE TABLE gets.
+     */
+    override getPrimaryKeyName(table: Table): string {
+        return this.quoteIdentifier(table.primaryKeyName || table.getName() + '_pkey');
+    }
+
     /** `PARTITION BY LIST ("org_id")` — PostgreSQL's declarative partitioning. */
     override getPartitionDDL(table: Table): string {
         if (!table.partition) return '';

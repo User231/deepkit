@@ -92,6 +92,13 @@ export class Table {
      */
     public partition?: TablePartition;
 
+    /**
+     * The name the database gave the PRIMARY KEY constraint, on a table parsed from
+     * a live database — what a `DROP CONSTRAINT` has to say. Unset on a table built
+     * from an entity: the platform then names the constraint as it would create it.
+     */
+    public primaryKeyName?: string;
+
     public columnForProperty: Map<ReflectionProperty, Column> = new Map();
     public columns: Column[] = [];
     public indices: IndexModel[] = [];
@@ -711,22 +718,33 @@ export class TableComparator {
         return differences;
     }
 
+    /**
+     * The columns of the two PRIMARY KEY constraints, by name — for a partitioned
+     * table the partition key counts, on both sides (`getPrimaryKeyConstraintColumns`).
+     * Their ORDER inside the constraint is not compared: a model built from an entity
+     * has no order of its own to state, only its columns'.
+     *
+     * Until 2026-12-12 this compared `from` with `from` and asked whether the COLUMN
+     * existed, so no primary-key change was ever seen.
+     */
     protected comparePrimaryKeys() {
-        const fromColumns = this.from.getPrimaryKeys();
-        const toColumns = this.from.getPrimaryKeys();
+        const fromColumns = this.from.getPrimaryKeyConstraintColumns();
+        const toColumns = this.to.getPrimaryKeyConstraintColumns();
+        const inFrom = new Set(fromColumns.map(v => v.name));
+        const inTo = new Set(toColumns.map(v => v.name));
         let differences = 0;
 
-        // check for new columns in $toEntity
+        // key columns the target has and the source does not
         for (const column of toColumns) {
-            if (!this.from.hasColumn(column.name)) {
+            if (!inFrom.has(column.name)) {
                 this.diff.addedPKColumns.push(column);
                 differences++;
             }
         }
 
-        // check for removed columns in $toEntity
+        // key columns the source has and the target does not
         for (const column of fromColumns) {
-            if (!this.to.hasColumn(column.name)) {
+            if (!inTo.has(column.name)) {
                 this.diff.removedPKColumns.push(column);
                 differences++;
             }

@@ -60,6 +60,7 @@ export class PostgresSchemaParser extends SchemaParser {
         for (const table of database.tables) {
             await this.addColumns(table);
             await this.addPartition(table);
+            await this.addPrimaryKey(table);
         }
 
         for (const table of database.tables) {
@@ -91,13 +92,37 @@ export class PostgresSchemaParser extends SchemaParser {
         };
     }
 
+    /**
+     * The table's PRIMARY KEY constraint: its columns and the name the database gave
+     * it (`<table>_pkey` unless it was named). For a partitioned table the constraint
+     * holds the partition key too; every column of it is marked, and the model's
+     * `getPrimaryKeyConstraintColumns()` reads the same list a declaration yields.
+     */
+    protected async addPrimaryKey(table: Table) {
+        const oid = `'"${table.schemaName || 'public'}"."${table.getName()}"'::regclass`;
+        const rows = await this.connection.execAndReturnAll(`
+            SELECT a.attname AS column_name, cls.relname AS constraint_name
+            FROM pg_index idx
+            JOIN pg_class cls ON cls.oid = idx.indexrelid
+            CROSS JOIN LATERAL unnest(idx.indkey::int2[]) WITH ORDINALITY AS k(attnum, position)
+            JOIN pg_attribute a ON a.attrelid = idx.indrelid AND a.attnum = k.attnum
+            WHERE idx.indrelid = ${oid} AND idx.indisprimary
+            ORDER BY k.position
+        `);
+        for (const row of rows) {
+            table.getColumn(row.column_name).isPrimaryKey = true;
+            table.primaryKeyName = row.constraint_name;
+        }
+    }
+
     protected async addIndexes(table: Table) {
         const oid = `'"${table.schemaName || 'public'}"."${table.getName()}"'::regclass`;
 
         const indexes = await this.connection.execAndReturnAll(`
-        SELECT DISTINCT ON (cls.relname) cls.relname as idxname, indkey, idx.indisunique as unique, idx.indisprimary as primary,
+        SELECT DISTINCT ON (cls.relname) cls.relname as idxname, indkey, idx.indisunique as unique,
                EXISTS (SELECT 1 FROM pg_constraint con WHERE con.conindid = idx.indexrelid) as constraint_backed,
-               idx.indpred IS NOT NULL as partial, idx.indexprs IS NOT NULL as expressions, am.amname as method
+               idx.indpred IS NOT NULL as partial, pg_get_expr(idx.indpred, idx.indrelid) as predicate,
+               idx.indexprs IS NOT NULL as expressions, am.amname as method
         FROM pg_index idx
                  JOIN pg_class cls ON cls.oid = indexrelid
                  JOIN pg_am am ON am.oid = cls.relam
@@ -107,11 +132,6 @@ export class PostgresSchemaParser extends SchemaParser {
         `);
 
         for (const row of indexes) {
-            if (row.primary) {
-                table.getColumn(row.column_name).isPrimaryKey = true;
-                continue;
-            }
-
             if (!row.idxname) continue;
             const index = table.addIndex(row.idxname, row.unique);
             // Whether Postgres will let this go through DROP INDEX or only through its constraint.
@@ -119,6 +139,10 @@ export class PostgresSchemaParser extends SchemaParser {
             // What the column list cannot say — the rename heuristic must not match these
             // to a plain declared index (`IndexComparator.isRename`).
             index.partial = row.partial === true;
+            // The predicate as the database spells it (`(link_item_id IS NOT NULL)`): not
+            // compared with a declared one — the flag above and the index's name are — but
+            // DDL written from this model (a migration's way back) creates the same index.
+            index.where = row.partial === true ? String(row.predicate ?? '') : '';
             index.hasExpressions = row.expressions === true;
             index.method = row.method === 'btree' ? '' : String(row.method ?? '');
 
