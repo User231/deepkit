@@ -144,3 +144,27 @@ new App({ imports: [new MyModule(), new MyModule()] });
 ```
 
 ---
+
+## DK-A009: CLI Array Argument Not Last
+
+**Message:** The array argument {name} must be the last positional argument, but {next} is declared after it. Declare {name} last, or make it a flag via {name}: {type} & Flag
+
+**Causes:**
+- A positional CLI parameter typed as an array is followed by another positional parameter
+- An array argument takes every positional value left on the command line, so the parameter after it could never receive one
+
+**Solution:**
+Declare the array argument last, or turn it into a flag so its values are given by name:
+
+```typescript
+// Wrong: `target` can never receive a value
+function move(ids: number[], target: string) {}
+
+// Correct: the array argument is last — `move x 1 2 3`
+function move(target: string, ids: number[]) {}
+
+// Correct: the array is a flag — `move x --ids 1 --ids 2`
+function move(ids: number[] & Flag, target: string) {}
+```
+
+---

@@ -183,6 +183,71 @@ test('an array argument takes every remaining positional value', async () => {
     expect(invalid.output).toContain('Invalid value for argument ids');
 });
 
+test('an array argument is the last positional one, and the usage says it takes several', async () => {
+    const app = simpleApp([
+        function reopen(ids: string[], logger: Logger) {
+            logger.log(`reopen ${ids.join('+')}`);
+        },
+        function broken(ids: string[], target: string, logger: Logger) {
+            logger.log(`broken ${ids.join('+')} to ${target}`);
+        },
+        // An array FLAG takes its values by name, so an argument after it is fine.
+        function tag(ids: string[] & Flag, target: string, logger: Logger) {
+            logger.log(`tag ${ids.join('+')} as ${target}`);
+        },
+    ]);
+
+    const help = await app(['reopen', '--help']);
+    expect(help.code).toBe(0);
+    expect(help.output).toContain('node app.ts reopen [OPTIONS] [ids...]');
+
+    // Refused whatever the command line says: `target` could never receive a value.
+    for (const args of [
+        ['broken', 'a'],
+        ['broken', 'a', 'b'],
+    ]) {
+        const refused = await app(args);
+        expect(refused.code).toBe(1);
+        expect(refused.output).toContain('The array argument ids must be the last positional argument');
+        expect(refused.output).not.toContain('broken a');
+    }
+
+    expect(await app(['tag', 'x', '--ids', '1', '--ids', '2'])).toEqual({ code: 0, output: 'tag 1+2 as x' });
+});
+
+test('a positional value no argument takes is refused', async () => {
+    const app = simpleApp([
+        function greet(name: string, logger: Logger) {
+            logger.log(`Hello ${name}`);
+        },
+        function addUser(username: string, group: number & Flag, logger: Logger) {
+            logger.log(`Added user ${username} to group ${group}`);
+        },
+        function status(logger: Logger) {
+            logger.log('fine');
+        },
+    ]);
+
+    expect(await app(['greet', 'Peter'])).toEqual({ code: 0, output: 'Hello Peter' });
+
+    const one = await app(['greet', 'Peter', 'John']);
+    expect(one.code).toBe(1);
+    expect(one.output).toContain('Unexpected argument: John.');
+    expect(one.output).toContain('greet takes 1 argument.');
+    expect(one.output).not.toContain('Hello');
+
+    const several = await app(['status', 'now', 'please']);
+    expect(several.code).toBe(1);
+    expect(several.output).toContain('Unexpected arguments: now please.');
+    expect(several.output).toContain('status takes no arguments.');
+
+    // The value of a flag is not a positional value.
+    expect(await app(['add-user', 'Peter', '--group', '3'])).toEqual({ code: 0, output: 'Added user Peter to group 3' });
+    const surplus = await app(['add-user', 'Peter', 'John', '--group', '3']);
+    expect(surplus.code).toBe(1);
+    expect(surplus.output).toContain('Unexpected argument: John.');
+});
+
 test('executeCommand 3', async () => {
     const app = simpleApp([
         function showUser(name: string & Flag<{ char: 'n' }>, logger: Logger) {

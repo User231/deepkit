@@ -351,7 +351,9 @@ function printHelp(script: string, command: ParsedCliControllerConfig, writer: C
     const commandParameters = collectCommandParameter(command);
     const args = commandParameters.filter(v => v.kind === 'argument');
 
-    writer(`<yellow>Usage:</yellow> ${script} ${command.name} [OPTIONS] ${args.map(v => `[${v.name}]`).join(' ')}`);
+    writer(
+        `<yellow>Usage:</yellow> ${script} ${command.name} [OPTIONS] ${args.map(v => `[${v.name}${v.type.kind === ReflectionKind.array ? '...' : ''}]`).join(' ')}`,
+    );
     writer('');
 
     if (command.description) {
@@ -627,6 +629,16 @@ function collectCommandParameter(config: ParsedCliControllerConfig) {
         add(reflection.parameter, '');
     }
 
+    // An array argument takes every positional value left, so an argument declared after it could never get one.
+    const positional = result.filter(v => v.kind === 'argument');
+    const arrayAt = positional.findIndex(v => v.type.kind === ReflectionKind.array);
+    if (arrayAt !== -1 && arrayAt < positional.length - 1) {
+        throw new DeepkitError(
+            'DK-A009',
+            `The array argument ${positional[arrayAt].name} must be the last positional argument, but ${positional[arrayAt + 1].name} is declared after it. Declare ${positional[arrayAt].name} last, or make it a flag via ${positional[arrayAt].name}: ${stringifyType(positional[arrayAt].type)} & Flag`,
+        );
+    }
+
     if (config.controller) {
         const classSchema = ReflectionClass.from(config.controller);
         for (const reflection of classSchema.getProperties()) {
@@ -738,6 +750,17 @@ async function runCommand(
             handleConvertError(logger, parameter, raw, error);
             return 1;
         }
+    }
+
+    if (positionalIndex < positionalArguments.length) {
+        // A value no argument takes is refused: dropped silently, the command would run on less than it was given.
+        const surplus = positionalArguments.slice(positionalIndex);
+        const taken = positionalIndex;
+        logger.log(
+            `<red>Unexpected argument${surplus.length === 1 ? '' : 's'}: ${surplus.join(' ')}.</red> ` +
+                `${config.name || 'The command'} takes ${taken === 0 ? 'no arguments' : taken === 1 ? '1 argument' : `${taken} arguments`}.`,
+        );
+        return 1;
     }
 
     const label = config.controller ? getClassName(config.controller) : config.callback ? config.callback.name : '';
