@@ -221,6 +221,18 @@ export abstract class DefaultPlatform {
      */
     public maxArrayUpsertRows: number = 5000;
 
+    /**
+     * About how many bytes of bound values one upsert statement carries, in either form. A row
+     * count does not bound a statement whose rows are wide (a column holding a whole document),
+     * and what one statement may carry is limited in bytes at every layer: the driver builds a
+     * bound array as one string (V8: about 512 MB), Postgres reads one message of at most 1 GB,
+     * MySQL one of `max_allowed_packet`. The count is an estimate (`boundBytes` in
+     * `sql-adapter.ts`) that the encoding can exceed several times, hence a default far below
+     * those limits. A row heavier than the budget is sent alone; lower the number where
+     * something in front of the database takes less.
+     */
+    public maxUpsertStatementBytes: number = 32 * 1024 * 1024;
+
     applyLimitAndOffset(sql: Sql, limit?: number, offset?: number): void {
         if (limit !== undefined) sql.append('LIMIT ' + this.quoteValue(limit));
         if (offset) sql.append('OFFSET ' + this.quoteValue(offset));

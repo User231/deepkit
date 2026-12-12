@@ -465,7 +465,10 @@ export class SQLQueryResolver<T extends OrmEntity> extends GenericQueryResolver<
      * statements on that one connection — callers never have to chunk by hand.
      * On a platform that can bind a column as one array (Postgres) a set of
      * more than one row is written that way, {@link DefaultPlatform.maxArrayUpsertRows}
-     * rows a statement — the same rows, the same result.
+     * rows a statement — the same rows, the same result. Either form is cut
+     * earlier where its bound values would pass
+     * {@link DefaultPlatform.maxUpsertStatementBytes}: a statement is bounded by
+     * what it weighs, not only by its row count.
      * So that the split stays unobservable, a DO UPDATE set must carry DISTINCT
      * conflict keys (rejected here, not left to the dialect); what a split does
      * change is atomicity when there is no surrounding transaction.
@@ -604,50 +607,74 @@ export class SQLQueryResolver<T extends OrmEntity> extends GenericQueryResolver<
             });
         const arraySql = columnArrays ? statement([]) : '';
 
+        // A statement is also cut by what it WEIGHS ({@link DefaultPlatform.maxUpsertStatementBytes}):
+        // a row count says nothing about a table whose rows are whole documents, and what a
+        // statement may carry is bounded in bytes — the driver builds each bound array as ONE
+        // string (V8: about 512 MB), the server reads one message (Postgres: 1 GB). Rows are
+        // taken until the next one would pass the budget; a row heavier than the whole budget
+        // goes alone, and one no statement can carry fails as the driver says.
+        const maxBytes = this.platform.maxUpsertStatementBytes;
+        const columnCount = insertFields.length;
+        const values: any[] = new Array(columnCount);
+
         const connection = await this.connectionPool.getConnection(this.session.assignedTransaction);
         result.modified = 0;
         try {
-            for (let offset = 0; offset < rows.length; offset += rowsPerStatement) {
-                const chunk = rows.slice(offset, offset + rowsPerStatement);
-                let sql: string;
-                let params: any[];
-                if (columnArrays) {
-                    // One array per column, a row per position.
-                    const arrays: any[][] = insertFields.map(() => new Array(chunk.length));
-                    for (let r = 0; r < chunk.length; r++) {
-                        const converted = serialize(chunk[r]);
-                        for (let c = 0; c < insertFields.length; c++) {
-                            const v = converted[insertFields[c].name];
-                            arrays[c][r] = v === undefined ? null : v;
-                        }
+            let next = 0;
+            // The row that did not fit the statement before: serialized once, sent in this one.
+            let carried: Record<string, any> | undefined;
+            while (next < rows.length) {
+                const first = next;
+                let bytes = 0;
+                // One array per column, a row per position — or a parameter per value.
+                const arrays: any[][] | undefined = columnArrays ? insertFields.map(() => []) : undefined;
+                const placeholder = arrays ? undefined : new this.platform.placeholderStrategy();
+                const tuples: string[] = [];
+                const flat: any[] = [];
+
+                while (next < rows.length && next - first < rowsPerStatement) {
+                    const converted: Record<string, any> = carried ?? serialize(rows[next]);
+                    carried = undefined;
+                    let rowBytes = 0;
+                    for (let c = 0; c < columnCount; c++) {
+                        const v = converted[insertFields[c].name];
+                        values[c] = v === undefined ? null : v;
+                        rowBytes += boundBytes(v);
                     }
-                    sql = arraySql;
-                    params = arrays;
-                } else {
-                    const placeholder = new this.platform.placeholderStrategy();
-                    const tuples: string[] = [];
-                    params = [];
-                    for (const row of chunk) {
-                        const converted = serialize(row);
+                    if (next > first && bytes + rowBytes > maxBytes) {
+                        carried = converted;
+                        break;
+                    }
+                    bytes += rowBytes;
+                    if (arrays) {
+                        for (let c = 0; c < columnCount; c++) arrays[c].push(values[c]);
+                    } else if (placeholder) {
                         const tuple: string[] = [];
-                        for (const field of insertFields) {
-                            const v = converted[field.name];
-                            params.push(v === undefined ? null : v);
-                            tuple.push(field.sqlTypeCast(placeholder.getPlaceholder()));
+                        for (let c = 0; c < columnCount; c++) {
+                            flat.push(values[c]);
+                            tuple.push(insertFields[c].sqlTypeCast(placeholder.getPlaceholder()));
                         }
                         tuples.push(`(${tuple.join(', ')})`);
                     }
-                    sql = statement(tuples);
+                    next++;
                 }
 
+                const sql = arrays ? arraySql : statement(tuples);
+                const params = arrays ?? flat;
                 try {
                     await connection.run(sql, params);
                     result.modified += await connection.getChanges();
                 } catch (error: any) {
+                    // What the statement carried is part of the reason when the reason is its size.
+                    const carriedRows = next - first;
+                    const size =
+                        carriedRows > 1 || bytes > maxBytes
+                            ? ` (${carriedRows} rows, about ${bytes} bytes bound in one statement)`
+                            : '';
                     error = new DatabaseInsertError(
                         this.classSchema,
-                        chunk as OrmEntity[],
-                        `Could not upsert ${this.classSchema.getClassName()} into database`,
+                        rows.slice(first, next) as OrmEntity[],
+                        `Could not upsert ${this.classSchema.getClassName()} into database${size}`,
                         { cause: error },
                     );
                     throw this.handleSpecificError(error);
@@ -657,6 +684,40 @@ export class SQLQueryResolver<T extends OrmEntity> extends GenericQueryResolver<
             connection.release();
         }
     }
+}
+
+/**
+ * About how many bytes the driver sends for one bound value. An ESTIMATE, made to be cheap: a
+ * string counts its UTF-16 units (UTF-8 is up to three times that), bytes count as their hex
+ * text, and the quoting of a value inside an array literal is not counted. The budget it is
+ * summed against ({@link DefaultPlatform.maxUpsertStatementBytes}) is set far enough under what
+ * a statement can carry that the estimate need not be exact.
+ */
+function boundBytes(value: unknown): number {
+    if (value === null || value === undefined) return 4;
+    switch (typeof value) {
+        case 'string':
+            return value.length;
+        case 'number':
+            return 16;
+        case 'bigint':
+            return 20;
+        case 'boolean':
+            return 1;
+        case 'object': {
+            if (value instanceof Date) return 32;
+            if (ArrayBuffer.isView(value)) return value.byteLength * 2;
+            if (value instanceof ArrayBuffer) return value.byteLength * 2;
+            if (Array.isArray(value)) {
+                let bytes = 2;
+                for (const item of value) bytes += boundBytes(item) + 1;
+                return bytes;
+            }
+            // An object the serializer left as it is: the driver writes it, its size is not known here.
+            return 64;
+        }
+    }
+    return 16;
 }
 
 type QueryPart = string | SqlQuery | SqlQueryParameter | SQLQueryIdentifier;

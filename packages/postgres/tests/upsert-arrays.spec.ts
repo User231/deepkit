@@ -320,3 +320,88 @@ test('a set past the row ceiling of the array form is several statements of one 
         database.disconnect();
     }
 });
+
+test('a statement is cut where its bound values would pass the byte budget, in either form', async () => {
+    @entity.name('upsert_arrays_bytes')
+    class Doc {
+        key: string & PrimaryKey = '';
+        body: string = '';
+    }
+
+    const database = await databaseFactory([Doc]);
+    try {
+        const platform = database.adapter.platform;
+        // A row here weighs its key (2) and its body: 40 for most, 500 for the fourth.
+        platform.maxUpsertStatementBytes = 100;
+        const rows = Array.from({ length: 7 }, (_, i) => ({ key: `k${i}`, body: (i === 3 ? 'W' : 'x').repeat(i === 3 ? 500 : 40) }));
+
+        // The rows each statement carried, read off the connection it ran on.
+        const carried: number[] = [];
+        const pool = database.adapter.connectionPool;
+        const getConnection = pool.getConnection.bind(pool);
+        pool.getConnection = async (...args) => {
+            const connection = await getConnection(...args);
+            const run = connection.run.bind(connection);
+            connection.run = async (sql: string, params: any[] = []) => {
+                if (sql.includes('FROM unnest(')) carried.push(params[0].length);
+                else if (sql.includes('ON CONFLICT')) carried.push(params.length / 2);
+                return run(sql, params);
+            };
+            return connection;
+        };
+
+        try {
+            // Two rows fit the budget, a third would pass it; the row heavier than the whole
+            // budget is sent alone, and the rows after it fill statements again.
+            for (const fromArrays of [true, false]) {
+                platform.upsertFromArrays = fromArrays;
+                carried.length = 0;
+                const result = await database.query(Doc).insertOrUpdate(rows);
+                expect(result.modified).toBe(7);
+                expect(carried).toEqual([2, 1, 1, 2, 1]);
+                const read = await database.query(Doc).orderBy('key', 'asc').find();
+                expect(read.map(r => r.body.length)).toEqual([40, 40, 40, 500, 40, 40, 40]);
+            }
+
+            // The row ceiling still cuts a statement the budget would let grow.
+            platform.upsertFromArrays = true;
+            platform.maxUpsertStatementBytes = 1_000_000;
+            platform.maxArrayUpsertRows = 3;
+            carried.length = 0;
+            await database.query(Doc).insertOrUpdate(rows);
+            expect(carried).toEqual([3, 3, 1]);
+        } finally {
+            pool.getConnection = getConnection;
+        }
+    } finally {
+        database.disconnect();
+    }
+});
+
+test('a failed multi-row upsert names how many rows and about how many bytes its statement carried', async () => {
+    @entity.name('upsert_arrays_error')
+    class Doc {
+        key: string & PrimaryKey = '';
+        body: string = '';
+    }
+
+    const database = await databaseFactory([Doc]);
+    try {
+        // No unique index on `body`, so Postgres refuses the ON CONFLICT target.
+        const failing = database.query(Doc).insertOrUpdate(
+            [
+                { key: 'a', body: 'x'.repeat(10) },
+                { key: 'b', body: 'y'.repeat(10) },
+            ],
+            { on: ['body'] },
+        );
+        await expect(failing).rejects.toThrowError('Could not upsert Doc into database (2 rows, about 22 bytes bound in one statement)');
+        await expect(failing).rejects.toThrowError('no unique or exclusion constraint matching the ON CONFLICT specification');
+
+        // One row within the budget says nothing about size: it is not the reason.
+        const single = database.query(Doc).insertOrUpdate({ key: 'a', body: 'x' }, { on: ['body'] });
+        await expect(single).rejects.toThrowError('Could not upsert Doc into database: ');
+    } finally {
+        database.disconnect();
+    }
+});
