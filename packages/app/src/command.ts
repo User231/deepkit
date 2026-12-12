@@ -154,14 +154,26 @@ export function getArgsFromEnvironment(): string[] {
     return [];
 }
 
+/**
+ * `booleanFlags` names the flags that are switches (by their full name, after
+ * `aliases`): a switch is on by being there, so the value after it is NOT its
+ * value but the next positional one — `--dry 1 2` is the switch and two values.
+ * Only a literal `true` / `false` after a switch is read as its value, and
+ * `--dry=false` always is. A flag not named there takes the next value.
+ */
 export function parseCliArgs(
     args: string[],
     aliases: { [name: string]: string } = {},
+    booleanFlags: ReadonlySet<string> = new Set(),
 ): {
     [name: string]: boolean | string | string[];
 } {
     const result: { [name: string]: boolean | string | string[] } = {};
     let current: string | undefined = undefined;
+
+    function isSwitch(name: string): boolean {
+        return booleanFlags.has(aliases[name] || name);
+    }
 
     function append(name: string, value: string | boolean) {
         name = aliases[name] || name;
@@ -210,6 +222,11 @@ export function parseCliArgs(
                 current = undefined;
             }
         } else {
+            if (current && isSwitch(current) && arg !== 'true' && arg !== 'false') {
+                // A switch does not take the value after it: that one is positional.
+                append(current, true);
+                current = undefined;
+            }
             if (current) {
                 append(current, arg);
             } else {
@@ -222,7 +239,8 @@ export function parseCliArgs(
     }
 
     if (current) {
-        result[current] = true;
+        // Through append(), as every other flag: a short `-d` last on the line is its alias too.
+        append(current, true);
     }
 
     return result;
@@ -692,12 +710,19 @@ async function runCommand(
         }
     }
 
-    const parsedArgs = parseCliArgs(argv, aliases);
+    const commandParameters = collectCommandParameter(config);
+    const booleanFlags = new Set<string>();
+    for (const parameter of commandParameters) {
+        if (parameter.flag && parameter.type.kind === ReflectionKind.boolean) {
+            booleanFlags.add(getActualCliParameterName(parameter));
+        }
+    }
+
+    const parsedArgs = parseCliArgs(argv, aliases, booleanFlags);
 
     const args: any[] = [];
     let positionalIndex = 0;
     const positionalArguments: any[] = Array.isArray(parsedArgs['@']) ? parsedArgs['@'] : [];
-    const commandParameters = collectCommandParameter(config);
 
     for (const parameter of commandParameters) {
         if (parameter.kind === 'service') {

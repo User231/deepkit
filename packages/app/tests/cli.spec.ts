@@ -30,6 +30,32 @@ test('parser', async () => {
     expect(parseCliArgs(['--id=1', '--verbose'])).toEqual({ id: '1', verbose: true });
 });
 
+test('parser: a switch does not take the value after it', async () => {
+    const switches = new Set(['dry', 'verbose']);
+
+    // Not named as a switch: the flag takes the next value, as before.
+    expect(parseCliArgs(['--dry', '1', '2'])).toEqual({ dry: '1', '@': ['2'] });
+
+    expect(parseCliArgs(['--dry', '1', '2'], {}, switches)).toEqual({ dry: true, '@': ['1', '2'] });
+    expect(parseCliArgs(['a', '--dry', 'b', '--verbose', 'c'], {}, switches)).toEqual({
+        '@': ['a', 'b', 'c'],
+        dry: true,
+        verbose: true,
+    });
+    expect(parseCliArgs(['-d', '1'], { d: 'dry' }, switches)).toEqual({ dry: true, '@': ['1'] });
+
+    // Its value is a literal true / false, or the `=` form.
+    expect(parseCliArgs(['--dry', 'false', '1'], {}, switches)).toEqual({ dry: 'false', '@': ['1'] });
+    expect(parseCliArgs(['--dry', 'true', '1'], {}, switches)).toEqual({ dry: 'true', '@': ['1'] });
+    expect(parseCliArgs(['--dry=false', '1'], {}, switches)).toEqual({ dry: 'false', '@': ['1'] });
+
+    // A flag that is not a switch still takes its value, beside one that is.
+    expect(parseCliArgs(['--dry', '--id', '1', '2'], {}, switches)).toEqual({ dry: true, id: '1', '@': ['2'] });
+
+    // A short flag last on the line is its alias too.
+    expect(parseCliArgs(['1', '-d'], { d: 'dry' })).toEqual({ '@': ['1'], dry: true });
+});
+
 function builder(module: InjectorModule, commands: (ParsedCliControllerConfig | Function)[]) {
     const logger = new MemoryLogger();
     const eventDispatcher = new EventDispatcher();
@@ -246,6 +272,37 @@ test('a positional value no argument takes is refused', async () => {
     const surplus = await app(['add-user', 'Peter', 'John', '--group', '3']);
     expect(surplus.code).toBe(1);
     expect(surplus.output).toContain('Unexpected argument: John.');
+});
+
+test('a boolean flag does not take the positional value after it', async () => {
+    const app = simpleApp([
+        function reopen(ids: string[], dry: boolean = false, logger: Logger) {
+            logger.log(`reopen ${ids.join('+')} ${dry}`);
+        },
+        function move(target: string, force: boolean & Flag<{ char: 'f' }> = false, logger: Logger) {
+            logger.log(`move ${target} ${force}`);
+        },
+        function tune(name: string, options: { verbose: boolean; level: number } & Flag, logger: Logger) {
+            logger.log(`tune ${name} ${options.verbose} ${options.level}`);
+        },
+    ]);
+
+    // The values before, after and around the flag are all the command's.
+    expect(await app(['reopen', '1', '2', '--dry'])).toEqual({ code: 0, output: 'reopen 1+2 true' });
+    expect(await app(['reopen', '--dry', '1', '2'])).toEqual({ code: 0, output: 'reopen 1+2 true' });
+    expect(await app(['reopen', '1', '--dry', '2'])).toEqual({ code: 0, output: 'reopen 1+2 true' });
+    expect(await app(['reopen', '1', '2'])).toEqual({ code: 0, output: 'reopen 1+2 false' });
+
+    // A literal true / false, and the `=` form, are the flag's value.
+    expect(await app(['reopen', '--dry', 'false', '1'])).toEqual({ code: 0, output: 'reopen 1 false' });
+    expect(await app(['reopen', '--dry=false', '1'])).toEqual({ code: 0, output: 'reopen 1 false' });
+
+    // By its short name, first and last on the line.
+    expect(await app(['move', '-f', 'x'])).toEqual({ code: 0, output: 'move x true' });
+    expect(await app(['move', 'x', '-f'])).toEqual({ code: 0, output: 'move x true' });
+
+    // A boolean member of an object flag is a switch too; its number neighbour still takes a value.
+    expect(await app(['tune', '--verbose', 'x', '--level', '3'])).toEqual({ code: 0, output: 'tune x true 3' });
 });
 
 test('executeCommand 3', async () => {
