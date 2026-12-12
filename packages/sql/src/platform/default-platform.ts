@@ -22,6 +22,7 @@ import {
     isCustomTypeClass,
     isDateType,
     isIntegerType,
+    partitionOf,
 } from '@deepkit/type';
 
 import { SqlError } from '../error.js';
@@ -322,7 +323,19 @@ export abstract class DefaultPlatform {
     getPrimaryKeyDDL(table: Table) {
         if (!table.hasPrimaryKey()) return '';
 
-        return `PRIMARY KEY (${this.getColumnListDDL(table.getPrimaryKeys())})`;
+        return `PRIMARY KEY (${this.getColumnListDDL(table.getPrimaryKeyConstraintColumns())})`;
+    }
+
+    /**
+     * The clause that follows `CREATE TABLE (…)` for a partitioned table
+     * (`entity.partitionBy()`). A platform that has partitioned tables overrides it.
+     */
+    getPartitionDDL(table: Table): string {
+        if (!table.partition) return '';
+        throw new SqlError(
+            'DK-SQL015',
+            `Table ${table.getName()} is declared partitioned, which the ${this.constructor.name} does not support.`,
+        );
     }
 
     normalizeTables(tables: Table[]) {}
@@ -598,6 +611,27 @@ export abstract class DefaultPlatform {
                 const addedIndex = table.addIndex('', indexOptions.unique);
                 addedIndex.columns = [column];
             }
+
+            const partition = partitionOf(schema);
+            if (partition) {
+                table.partition = {
+                    strategy: partition.strategy,
+                    columns: partition.names.map(v =>
+                        table.getColumn(this.namingStrategy.getColumnName(schema.getProperty(v), this.annotationId)),
+                    ),
+                };
+                // A database enforces a unique index inside one partition only, and refuses
+                // one that does not name the partition key. Say so here, by its entity.
+                for (const index of table.getUnices()) {
+                    const missing = table.partition.columns.filter(v => !index.columns.includes(v));
+                    if (!missing.length) continue;
+                    throw new SqlError(
+                        'DK-SQL016',
+                        `Unique index (${index.columns.map(v => v.name).join(', ')}) of the partitioned table ${table.getName()} ` +
+                            `must include its partition key (${missing.map(v => v.name).join(', ')}).`,
+                    );
+                }
+            }
         }
 
         const tables = [...database.schemaMap.values()];
@@ -768,6 +802,15 @@ export abstract class DefaultPlatform {
     }
 
     getModifyTableDDL(diff: TableDiff, options: MigrateOptions): string[] {
+        // Whether and how a table is partitioned is fixed at its creation. The only DDL
+        // that reaches the declared table makes it again, EMPTY: the rows are the
+        // reader's to carry over or to rebuild.
+        if (diff.partitionChanged) {
+            const recreate = [this.getDropTableDDL(diff.from), ...this.getAddTableDDL(diff.to)];
+            if (options.isIndex()) recreate.push(...this.getAddIndicesDDL(diff.to));
+            return recreate.filter(isSet);
+        }
+
         const ddl: string[] = [];
 
         // drop indices, foreign keys
@@ -847,7 +890,7 @@ export abstract class DefaultPlatform {
                 for (const foreignKey of table.foreignKeys) lines.push(this.getForeignKeyDDL(foreignKey));
         }
 
-        return `CREATE TABLE ${this.getIdentifier(table)} (\n    ${lines.join(',\n    ')}\n)`;
+        return `CREATE TABLE ${this.getIdentifier(table)} (\n    ${lines.join(',\n    ')}\n)${this.getPartitionDDL(table)}`;
     }
 
     getAddForeignKeysDDL(table: Table): string[] {

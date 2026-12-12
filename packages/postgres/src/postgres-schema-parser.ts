@@ -59,12 +59,36 @@ export class PostgresSchemaParser extends SchemaParser {
 
         for (const table of database.tables) {
             await this.addColumns(table);
+            await this.addPartition(table);
         }
 
         for (const table of database.tables) {
             await this.addIndexes(table);
             await this.addForeignKeys(database, table);
         }
+    }
+
+    /**
+     * Whether the table is partitioned, and by which key (`pg_partitioned_table`).
+     * `partattrs` holds the key's column numbers; a key over an expression has a 0
+     * there and is not a key an entity can declare, so it is left unread.
+     */
+    protected async addPartition(table: Table) {
+        const oid = `'"${table.schemaName || 'public'}"."${table.getName()}"'::regclass`;
+        const rows = await this.connection.execAndReturnAll(`
+            SELECT p.partstrat AS strategy, a.attname AS column_name
+            FROM pg_partitioned_table p
+            CROSS JOIN LATERAL unnest(p.partattrs::int2[]) WITH ORDINALITY AS k(attnum, position)
+            JOIN pg_attribute a ON a.attrelid = p.partrelid AND a.attnum = k.attnum
+            WHERE p.partrelid = ${oid}
+            ORDER BY k.position
+        `);
+        if (!rows.length) return;
+        const strategies: { [code: string]: 'list' | 'hash' | 'range' } = { l: 'list', h: 'hash', r: 'range' };
+        table.partition = {
+            strategy: strategies[rows[0].strategy],
+            columns: rows.map((row: { column_name: string }) => table.getColumn(row.column_name)),
+        };
     }
 
     protected async addIndexes(table: Table) {
@@ -232,6 +256,12 @@ export class PostgresSchemaParser extends SchemaParser {
             from information_schema.tables where table_schema not like 'pg_%' and table_schema = current_schema()
             and table_name != 'geometry_columns' and table_name != 'spatial_ref_sys' and table_type != 'VIEW'
             and table_schema = '${database.schemaName || 'public'}'
+            -- A PARTITION is storage of its partitioned table, not a table of the model:
+            -- there can be thousands, and each would cost a column and an index query.
+            and not exists (
+                select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                where c.relname = table_name and n.nspname = table_schema and c.relispartition
+            )
             order by table_name
         `);
 

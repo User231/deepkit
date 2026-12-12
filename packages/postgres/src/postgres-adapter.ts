@@ -568,7 +568,13 @@ export class PostgresSQLQueryResolver<T extends OrmEntity> extends SQLQueryResol
 
         const sqlBuilder = new SqlBuilder(this.adapter);
         const tableName = this.platform.getTableIdentifier(this.classSchema);
-        const select = sqlBuilder.select(this.classSchema, model, { select: [`${tableName}.${pkField}`] });
+        // A partitioned table: the rows are found by primary key AND partition key, so
+        // a filter on the partition key reaches the delete itself, not only the select.
+        const partitionColumns = entity.partitionFields.map(v => v.columnNameEscaped);
+        const select = sqlBuilder.select(this.classSchema, model, {
+            select: [pkField, ...partitionColumns].map(v => `${tableName}.${v}`),
+        });
+        const samePartition = partitionColumns.map(v => ` AND ${tableName}.${v} = _.${v}`).join('');
 
         const connection = await this.connectionPool.getConnection(this.session.assignedTransaction);
         try {
@@ -576,7 +582,7 @@ export class PostgresSQLQueryResolver<T extends OrmEntity> extends SQLQueryResol
                 WITH _ AS (${select.sql})
                 DELETE
                 FROM ${tableName} USING _
-                WHERE ${tableName}.${pkField} = _.${pkField}
+                WHERE ${tableName}.${pkField} = _.${pkField}${samePartition}
                 RETURNING ${tableName}.${pkField} AS ${pkAlias}
             `;
 
@@ -695,6 +701,15 @@ export class PostgresSQLQueryResolver<T extends OrmEntity> extends SQLQueryResol
             select.unshift(`${pkColumn} as ${this.platform.quoteIdentifier(primaryKey.name)}`);
         }
 
+        // A partitioned table: join on the partition key too (see `delete`). It is read
+        // under a name of its own, because a patch may set the partition key itself.
+        let samePartition = '';
+        for (const field of entity.partitionFields) {
+            const alias = this.platform.quoteIdentifier('__partition_' + field.name);
+            select.unshift(`${field.columnNameEscaped} as ${alias}`);
+            samePartition += ` AND ${tableName}.${field.columnNameEscaped} = _b.${alias}`;
+        }
+
         const returningSelect: string[] = [];
         returningSelect.push(`${tableName}.${pkColumn} as ${this.platform.quoteIdentifier(primaryKey.name)}`);
 
@@ -713,7 +728,7 @@ export class PostgresSQLQueryResolver<T extends OrmEntity> extends SQLQueryResol
                 ${tableName}
             SET ${set.join(', ')}
             FROM _b
-            WHERE ${tableName}.${pkColumn} = _b.${this.platform.quoteIdentifier(bPrimaryKey)}
+            WHERE ${tableName}.${pkColumn} = _b.${this.platform.quoteIdentifier(bPrimaryKey)}${samePartition}
                 RETURNING ${returningSelect.join(', ')}
         `;
 

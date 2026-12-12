@@ -251,6 +251,12 @@ export class PostgresPlatform extends DefaultPlatform {
         return (column.type || 'INTEGER') + column.getSizeDefinition();
     }
 
+    /** `PARTITION BY LIST ("org_id")` — PostgreSQL's declarative partitioning. */
+    override getPartitionDDL(table: Table): string {
+        if (!table.partition) return '';
+        return ` PARTITION BY ${table.partition.strategy.toUpperCase()} (${this.getColumnListDDL(table.partition.columns)})`;
+    }
+
     override getColumnDDL(column: Column) {
         const ddl: string[] = [];
 

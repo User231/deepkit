@@ -319,3 +319,40 @@ class Document {
 ```
 
 ---
+
+## DK-SQL015: Partitioned Tables Not Supported
+
+**Message:** `Table {name} is declared partitioned, which the {platform} does not support.`
+
+**Causes:**
+- An entity declares `entity.partitionBy(...)` and is used with an adapter that has no partitioned tables
+
+**Solution:**
+Use the PostgreSQL adapter for a partitioned entity, or remove `partitionBy` for this database.
+
+---
+
+## DK-SQL016: Unique Index Without The Partition Key
+
+**Message:** `Unique index ({columns}) of the partitioned table {name} must include its partition key ({missing}).`
+
+**Causes:**
+- An entity with `entity.partitionBy(...)` declares a unique index, or a `Unique` property, that does not name every partition-key property
+
+**Solution:**
+A database enforces a unique index inside one partition only. Name the partition key in the index:
+
+```typescript
+@(entity
+    .collection('cell')
+    .partitionBy('list', ['orgId'])
+    .index(['orgId', 'itemId', 'parameterId'], { unique: true }))
+class Cell {
+    id: bigint & PrimaryKey & AutoIncrement = 0n;
+    orgId: string = '';
+    itemId: string = '';
+    parameterId: string = '';
+}
+```
+
+---

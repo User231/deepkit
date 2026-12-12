@@ -70,9 +70,27 @@ export class DatabaseModel {
     }
 }
 
+/** How a table is partitioned: the strategy and the columns of the partition key, in order. */
+export interface TablePartition {
+    strategy: 'list' | 'hash' | 'range';
+    columns: Column[];
+}
+
+/** `list (org_id)` — one spelling for a comparison and for a message. */
+export function describePartition(partition: TablePartition | undefined): string {
+    if (!partition) return 'not partitioned';
+    return `${partition.strategy} (${partition.columns.map(v => v.name).join(', ')})`;
+}
+
 export class Table {
     public schemaName: string = '';
     public alias: string = '';
+
+    /**
+     * Set when the table is PARTITIONED (`entity.partitionBy()`): it stores nothing
+     * itself, its partitions do. The partitions are not part of the model.
+     */
+    public partition?: TablePartition;
 
     public columnForProperty: Map<ReflectionProperty, Column> = new Map();
     public columns: Column[] = [];
@@ -131,6 +149,17 @@ export class Table {
 
     getPrimaryKeys(): Column[] {
         return this.columns.filter(v => v.isPrimaryKey);
+    }
+
+    /**
+     * The columns of the database's PRIMARY KEY constraint. For a partitioned table
+     * that is the partition key followed by the primary key: a database enforces a
+     * key inside one partition only, so the partition key has to be part of it.
+     */
+    getPrimaryKeyConstraintColumns(): Column[] {
+        const primaryKeys = this.getPrimaryKeys();
+        if (!this.partition) return primaryKeys;
+        return [...this.partition.columns, ...primaryKeys.filter(v => !this.partition!.columns.includes(v))];
     }
 
     getAutoIncrements(): Column[] {
@@ -480,6 +509,9 @@ export class TableDiff {
     public modifiedColumns: ColumnDiff[] = [];
     public renamedColumns: [from: Column, to: Column][] = [];
 
+    /** The partitioning differs. No database alters it in place: the table is made again. */
+    public partitionChanged: boolean = false;
+
     public addedPKColumns: Column[] = [];
     public removedPKColumns: Column[] = [];
     public renamedPKColumns: [from: Column, to: Column][] = [];
@@ -505,6 +537,12 @@ export class TableDiff {
     toString() {
         let lines: string[] = [];
         lines.push(`  ${this.from.getName()}:`);
+
+        if (this.partitionChanged) {
+            lines.push(
+                `   partition: ${describePartition(this.from.partition)} => ${describePartition(this.to.partition)}`,
+            );
+        }
 
         if (this.addedColumns.length) {
             lines.push('   addedColumns:');
@@ -603,12 +641,23 @@ export class TableComparator {
         const tc = new this(from, to);
 
         let differences = 0;
+        differences += tc.comparePartition();
         differences += tc.compareColumns();
         differences += tc.comparePrimaryKeys();
         differences += tc.compareIndices();
         differences += tc.compareFKs();
 
         return differences ? tc.diff : undefined;
+    }
+
+    /**
+     * A table is partitioned or not, and by which key, from its creation: no database
+     * alters that in place. A difference is therefore the whole table's.
+     */
+    protected comparePartition() {
+        if (describePartition(this.from.partition) === describePartition(this.to.partition)) return 0;
+        this.diff.partitionChanged = true;
+        return 1;
     }
 
     protected compareColumns() {

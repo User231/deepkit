@@ -125,6 +125,35 @@ class EntityDecorator {
     excludeMigration() {
         this.t.data['excludeMigration'] = true;
     }
+
+    /**
+     * Declares the entity's table as PARTITIONED by the given properties (the
+     * PARTITION KEY). The table holds no rows of its own: the database routes each
+     * row to a partition, which the application creates.
+     *
+     * The primary key the ORM works with stays the entity's `PrimaryKey` property. The
+     * database's own PRIMARY KEY is the partition key followed by it, and every unique
+     * index must name the partition key, because a database enforces uniqueness inside
+     * one partition only. A delete or a patch joins on the partition key as well, so a
+     * query that filters by it reaches one partition.
+     *
+     * Read by the SQL adapters through `partitionOf()`; PostgreSQL implements it.
+     */
+    partitionBy(strategy: EntityPartition['strategy'], names: string[]) {
+        this.t.data['partitionBy'] = { strategy, names } satisfies EntityPartition;
+    }
+}
+
+/** How an entity's table is partitioned: see `entity.partitionBy()`. */
+export interface EntityPartition {
+    strategy: 'list' | 'hash' | 'range';
+    /** Property names of the partition key, in order. */
+    names: string[];
+}
+
+/** The partitioning an entity declared with `entity.partitionBy()`, if any. */
+export function partitionOf(schema: { data: { [name: string]: any } }): EntityPartition | undefined {
+    return schema.data['partitionBy'];
 }
 
 export const entity: ClassDecoratorResult<typeof EntityDecorator> = createClassDecoratorContext(EntityDecorator);

@@ -1,4 +1,12 @@
-import { ReflectionClass, Type, TypeClass, TypeObjectLiteral, resolvePath, resolveProperty } from '@deepkit/type';
+import {
+    ReflectionClass,
+    Type,
+    TypeClass,
+    TypeObjectLiteral,
+    partitionOf,
+    resolvePath,
+    resolveProperty,
+} from '@deepkit/type';
 
 import { SqlError } from './error.js';
 import { DefaultPlatform } from './platform/default-platform.js';
@@ -32,6 +40,13 @@ export interface PreparedEntity {
     tableName: string;
     tableNameEscaped: string; // .e.g `{table}`
 
+    /**
+     * The PARTITION KEY of a partitioned table (`entity.partitionBy()`), else empty.
+     * A statement that finds its rows by primary key joins on these as well: the
+     * primary key is unique, but only the partition key tells the database which
+     * partition holds the row.
+     */
+    partitionFields: PreparedField[];
     primaryKey: PreparedField;
     fieldMap: { [name: string]: PreparedField };
     fields: PreparedField[];
@@ -91,6 +106,7 @@ export function getPreparedEntity(adapter: PreparedAdapter, entity: ReflectionCl
         platform: adapter.platform,
         type,
         primaryKey,
+        partitionFields: (partitionOf(entity)?.names ?? []).map(v => fieldMap[v]),
         name,
         tableName,
         tableNameEscaped,
