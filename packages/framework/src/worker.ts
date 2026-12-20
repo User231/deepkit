@@ -372,34 +372,46 @@ export class WebWorker {
         }
     }
 
-    async close(graceful = false) {
-        if (graceful) {
-            if (this.options.server && this.server) {
-                this.server.off('request', this.handleRequest);
-            }
+    /**
+     * The first step of a graceful stop: new requests are turned away (503) and the ones in
+     * flight get up to `gracefulShutdownTimeout` seconds to finish.
+     *
+     * It is its own step because it has to come BEFORE the shutdown events, not after them:
+     * `onServerShutdown` is where an application closes what its requests are using (a
+     * database pool, an id lease, a queue). Dispatched first, it pulled those from under a
+     * request that was half way through, and the request failed between two of its writes.
+     * Safe to call more than once.
+     */
+    async drain() {
+        if (this.options.server && this.server) {
+            this.server.off('request', this.handleRequest);
+        }
 
-            this.shuttingDown = true;
-            //wait until all http requests are finished
-            if (this.activeRequests) {
-                this.logger.log(
-                    `Waiting ${this.options.gracefulShutdownTimeout}s for all ${this.activeRequests} http requests to finish ...`,
-                );
-                const started = Date.now();
-                while (this.activeRequests) {
-                    //if timeout is exceeded
-                    if (
-                        this.options.gracefulShutdownTimeout &&
-                        (Date.now() - started) / 1000 > this.options.gracefulShutdownTimeout
-                    ) {
-                        this.logger.log(
-                            `Timeout of ${this.options.gracefulShutdownTimeout}s exceeded. Closing ${this.activeRequests} open http requests.`,
-                        );
-                        break;
-                    }
-                    await sleep(0.1);
+        this.shuttingDown = true;
+        //wait until all http requests are finished
+        if (this.activeRequests) {
+            this.logger.log(
+                `Waiting ${this.options.gracefulShutdownTimeout}s for all ${this.activeRequests} http requests to finish ...`,
+            );
+            const started = Date.now();
+            while (this.activeRequests) {
+                //if timeout is exceeded
+                if (
+                    this.options.gracefulShutdownTimeout &&
+                    (Date.now() - started) / 1000 > this.options.gracefulShutdownTimeout
+                ) {
+                    this.logger.log(
+                        `Timeout of ${this.options.gracefulShutdownTimeout}s exceeded. Closing ${this.activeRequests} open http requests.`,
+                    );
+                    break;
                 }
+                await sleep(0.1);
             }
         }
+    }
+
+    async close(graceful = false) {
+        if (graceful) await this.drain();
         if (this.rpcListener) await this.rpcListener.close();
         if (this.server) this.server.close();
         if (this.servers) this.servers.close();

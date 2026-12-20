@@ -201,6 +201,8 @@ export class ApplicationServer {
         if (!this.started) return;
 
         await this.stopWorkers();
+        // Requests in flight finish before the shutdown listeners close what they use (WebWorker.drain).
+        if (graceful && this.httpWorker) await this.httpWorker.drain();
         await this.eventDispatcher.dispatch(onServerShutdown, new ServerShutdownEvent());
         await this.eventDispatcher.dispatch(onServerMainShutdown, new ServerShutdownEvent());
         if (this.httpWorker) await this.httpWorker.close(graceful);
@@ -301,6 +303,7 @@ export class ApplicationServer {
             } else {
                 process.on('message', async (msg: any) => {
                     if (msg === 'stop') {
+                        if (this.httpWorker) await this.httpWorker.drain();
                         await this.eventDispatcher.dispatch(onServerShutdown, new ServerShutdownEvent());
                         await this.eventDispatcher.dispatch(onServerWorkerShutdown, new ServerShutdownEvent());
                         if (this.httpWorker) await this.httpWorker.close(true);
@@ -340,7 +343,8 @@ export class ApplicationServer {
                         return;
                     }
                     this.stopping = true;
-                    this.logger.warn('Received SIGINT. Stopping server ...');
+                    this.logger.warn(`Received ${signal}. Stopping server ...`);
+                    if (this.httpWorker) await this.httpWorker.drain();
                     await this.eventDispatcher.dispatch(onServerShutdown, new ServerShutdownEvent());
                     await this.eventDispatcher.dispatch(onServerMainShutdown, new ServerShutdownEvent());
                     if (this.httpWorker) await this.httpWorker.close(true);

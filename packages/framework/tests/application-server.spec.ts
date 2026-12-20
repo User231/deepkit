@@ -1,3 +1,5 @@
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, describe, it, test } from 'node:test';
 
 import { App } from '@deepkit/app';
@@ -8,7 +10,7 @@ import { ConsoleTransport, Logger, MemoryLoggerTransport } from '@deepkit/logger
 import { rpc } from '@deepkit/rpc';
 import { expect, jest } from '@deepkit/run/expect';
 
-import { ApplicationServer, onServerBootstrap, onServerBootstrapDone, onServerMainBootstrap, onServerMainBootstrapDone } from '../src/application-server.js';
+import { ApplicationServer, onServerBootstrap, onServerBootstrapDone, onServerMainBootstrap, onServerMainBootstrapDone, onServerShutdown } from '../src/application-server.js';
 import { FrameworkModule } from '../src/module.js';
 import { createTestingApp } from '../src/testing.js';
 import { RpcServer, RpcServerInterface, WebWorker } from '../src/worker.js';
@@ -64,6 +66,52 @@ describe('application-server', () => {
         await testing.startServer();
         expect(counts).toEqual({ bootstrap: 1, main: 1, done: 1, mainDone: 1 });
         await testing.stopServer();
+    });
+
+    test('a graceful close lets a request in flight finish before the shutdown listeners run', async () => {
+        // Regression: the shutdown events were dispatched BEFORE the HTTP worker waited for its
+        // requests. `onServerShutdown` is where an application closes what requests use, so a
+        // request half way through lost its database between two writes (a production deploy,
+        // 2026-12-20: a member was joined and never given access).
+        const order: string[] = [];
+        let release = () => {};
+        const held = new Promise<void>(resolve => (release = resolve));
+        let entered = () => {};
+        const inFlight = new Promise<void>(resolve => (entered = resolve));
+
+        class SlowController {
+            @http.GET('/slow')
+            async slow() {
+                entered();
+                await held;
+                order.push('request finished');
+                return 'done';
+            }
+        }
+
+        const app = new App({
+            controllers: [SlowController],
+            imports: [new FrameworkModule({ port: 0, host: '127.0.0.1', broker: { startOnBootstrap: false } })],
+        });
+        app.listen(onServerShutdown, () => void order.push('shutdown listeners'));
+        const applicationServer = app.get(ApplicationServer);
+        await applicationServer.start();
+        const { server } = applicationServer.getHttpWorker() as unknown as { server: Server };
+        if (!server.listening) await new Promise(resolve => server.once('listening', resolve));
+        const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/slow`;
+
+        const response = fetch(url);
+        await inFlight;
+        const closing = applicationServer.close(true);
+        await sleep(0.05);
+        expect(order).toEqual([]);
+        // A request that arrives while the server drains is turned away, not started.
+        expect((await fetch(url)).status).toBe(503);
+
+        release();
+        expect((await response).status).toBe(200);
+        await closing;
+        expect(order).toEqual(['request finished', 'shutdown listeners']);
     });
 
     test('basic controller', async () => {
