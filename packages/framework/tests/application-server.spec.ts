@@ -4,7 +4,7 @@ import { afterEach, describe, it, test } from 'node:test';
 
 import { App } from '@deepkit/app';
 import { sleep } from '@deepkit/core';
-import { HttpRequest, http } from '@deepkit/http';
+import { HttpRequest, HttpResponse, http } from '@deepkit/http';
 import { InjectorContext } from '@deepkit/injector';
 import { ConsoleTransport, Logger, MemoryLoggerTransport } from '@deepkit/logger';
 import { rpc } from '@deepkit/rpc';
@@ -112,6 +112,78 @@ describe('application-server', () => {
         expect((await response).status).toBe(200);
         await closing;
         expect(order).toEqual(['request finished', 'shutdown listeners']);
+    });
+
+    test('a graceful close ends an open event-stream feed at once, and waits for a request answered in frames', async () => {
+        // A GET event stream is a subscription that never finishes: waited for, it used up the
+        // whole drain on every stop. A POST answered as a stream is work, and is not cut.
+        const order: string[] = [];
+        let release = () => {};
+        const held = new Promise<void>(resolve => (release = resolve));
+
+        class StreamController {
+            @http.GET('/feed')
+            feed(response: HttpResponse) {
+                // writeHead() alone: these headers are not readable through getHeader().
+                response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+                response.write(': connected\n\n');
+            }
+
+            @http.POST('/work')
+            async work(response: HttpResponse) {
+                response.setHeader('Content-Type', 'text/event-stream');
+                response.write('data: started\n\n');
+                await held;
+                order.push('work finished');
+                response.end('data: done\n\n');
+            }
+        }
+
+        const app = new App({
+            controllers: [StreamController],
+            imports: [
+                new FrameworkModule({
+                    port: 0,
+                    host: '127.0.0.1',
+                    gracefulShutdownTimeout: 10,
+                    broker: { startOnBootstrap: false },
+                }),
+            ],
+        });
+        app.listen(onServerShutdown, () => void order.push('shutdown listeners'));
+        const applicationServer = app.get(ApplicationServer);
+        await applicationServer.start();
+        const { server } = applicationServer.getHttpWorker() as unknown as { server: Server };
+        if (!server.listening) await new Promise(resolve => server.once('listening', resolve));
+        const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+        const feed = await fetch(`${base}/feed`);
+        const feedReader = feed.body!.getReader();
+        await feedReader.read(); // the ': connected' frame: the feed is open
+        const work = await fetch(`${base}/work`, { method: 'POST' });
+
+        const started = Date.now();
+        const closing = applicationServer.close(true);
+        // The feed is ended by the server, long before the drain's 10 seconds.
+        const feedEnded = (async () => {
+            while (!(await feedReader.read()).done);
+        })();
+        await Promise.race([
+            feedEnded,
+            sleep(3).then(() => {
+                throw new Error('the drain did not end the open feed');
+            }),
+        ]);
+        expect(Date.now() - started).toBeLessThan(2000);
+        // The work in frames is still running, and nothing has been shut down under it.
+        await sleep(0.2);
+        expect(order).toEqual([]);
+
+        release();
+        expect(await work.text()).toContain('data: done');
+        await closing;
+        expect(order).toEqual(['work finished', 'shutdown listeners']);
+        expect(Date.now() - started).toBeLessThan(5000);
     });
 
     test('basic controller', async () => {

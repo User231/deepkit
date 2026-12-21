@@ -235,6 +235,8 @@ export class WebWorker {
     //during shutdown, we don't want to accept new connections
     protected shuttingDown = false;
     protected activeRequests = 0;
+    /** The responses not yet closed, with the method of the request each answers. */
+    protected openResponses = new Map<HttpResponse, string>();
 
     protected compressionOptions = {
         level: 0,
@@ -273,8 +275,10 @@ export class WebWorker {
         }
 
         this.activeRequests++;
+        this.openResponses.set(response, request.method || '');
         response.on('close', () => {
             this.activeRequests--;
+            this.openResponses.delete(response);
         });
 
         return this.httpKernel.handleRequest(request, response);
@@ -373,8 +377,37 @@ export class WebWorker {
     }
 
     /**
-     * The first step of a graceful stop: new requests are turned away (503) and the ones in
-     * flight get up to `gracefulShutdownTimeout` seconds to finish.
+     * Ends the event-stream feeds that are open: a GET answered as `text/event-stream`.
+     *
+     * Such a response is a subscription, not a request being worked on. It never finishes by
+     * itself, so a drain that waited for it would run out its whole time on every stop with one
+     * browser tab open. Ended here, the client's `EventSource` reconnects by itself, and by then
+     * the address leads to the instance that replaces this one. Only GET: any other method
+     * answered as a stream (a POST whose result is sent in frames) is work in progress, and is
+     * waited for like every other request.
+     */
+    protected endEventStreamFeeds(): number {
+        let ended = 0;
+        for (const [response, method] of this.openResponses) {
+            if (method !== 'GET' || response.writableEnded || response.destroyed) continue;
+            // Headers given to writeHead() alone are not kept for getHeader(); the block that
+            // was sent is.
+            const sent: unknown = (response as { _header?: unknown })._header;
+            const type = response.getHeader('content-type');
+            const isFeed =
+                (typeof type === 'string' && type.toLowerCase().startsWith('text/event-stream')) ||
+                (typeof sent === 'string' && /^content-type:\s*text\/event-stream/im.test(sent));
+            if (!isFeed) continue;
+            response.end();
+            ended++;
+        }
+        return ended;
+    }
+
+    /**
+     * The first step of a graceful stop: new requests are turned away (503), open event-stream
+     * feeds are ended, and the requests in flight get up to `gracefulShutdownTimeout` seconds
+     * to finish.
      *
      * It is its own step because it has to come BEFORE the shutdown events, not after them:
      * `onServerShutdown` is where an application closes what its requests are using (a
@@ -388,6 +421,8 @@ export class WebWorker {
         }
 
         this.shuttingDown = true;
+        // Their 'close' arrives once the last bytes are flushed: give it a moment before counting.
+        if (this.endEventStreamFeeds()) await sleep(0.05);
         //wait until all http requests are finished
         if (this.activeRequests) {
             this.logger.log(
@@ -406,6 +441,8 @@ export class WebWorker {
                     break;
                 }
                 await sleep(0.1);
+                // A feed whose headers went out after the drain began.
+                this.endEventStreamFeeds();
             }
         }
     }
