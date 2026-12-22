@@ -62,7 +62,7 @@ import { FilesystemRegistry, PublicFilesystem } from './filesystem.js';
 import { BrokerConfig, FrameworkConfig } from './module.config.js';
 import { RpcControllers, RpcKernelWithStopwatch } from './rpc.js';
 import { normalizeDirectory } from './utils.js';
-import { RpcServer, WebWorkerFactory } from './worker.js';
+import { RpcServer, WebSocketRoutes, WebWorkerFactory } from './worker.js';
 import { Zone } from './zone.js';
 
 export class FrameworkModule extends createModuleClass({
@@ -73,6 +73,7 @@ export class FrameworkModule extends createModuleClass({
         ApplicationServer,
         WebWorkerFactory,
         RpcServer,
+        WebSocketRoutes,
         MigrationProvider,
         DebugController,
         BrokerServer,
@@ -139,6 +140,7 @@ export class FrameworkModule extends createModuleClass({
         ApplicationServer,
         WebWorkerFactory,
         RpcServer,
+        WebSocketRoutes,
         RpcKernelSecurity,
         RpcKernel,
         MigrationProvider,

@@ -109,7 +109,58 @@ export interface RpcServerInterface {
     start(options: RpcServerOptions, createRpcConnection: RpcServerCreateConnection): void;
 }
 
+/**
+ * The socket a {@link WebSocketRoute} is handed: the part of `ws`'s WebSocket a route needs, so an
+ * application that serves one does not import `ws` itself.
+ */
+export interface WebSocketRouteSocket {
+    /** The subprotocol agreed in the handshake (the first the client offered), `''` when it offered none. */
+    readonly protocol: string;
+    send(data: string | Uint8Array): void;
+    close(code?: number, reason?: string): void;
+    /** A text frame arrives as a string (`ws@7`) or as a Buffer with `isBinary === false` (`ws@8`). */
+    on(event: 'message', listener: (data: Uint8Array | string, isBinary?: boolean) => void): void;
+    on(event: 'close', listener: (code: number) => void): void;
+    on(event: 'error', listener: (error: Error) => void): void;
+}
+
+/**
+ * A WebSocket endpoint of the application's own, beside the RPC one. The RPC WebSocket server
+ * answers the upgrade of EVERY path of the port and speaks binary BSON, so a second protocol on
+ * the same port (GraphQL subscriptions over `graphql-transport-ws`, say) had nowhere to live:
+ * its text frames were closed with 1003. A route takes the sockets of ONE exact path; their
+ * frames never reach the RPC kernel.
+ */
+export interface WebSocketRoute {
+    /** The request path whose upgrades this route takes, exactly, without the query string (`/graphql`). */
+    path: string;
+    /** Called once per accepted socket; the route owns it from here. */
+    connection(socket: WebSocketRouteSocket, request: HttpRequest): void;
+}
+
+/**
+ * The application's WebSocket routes. Provided by the framework module: inject it and `add()` a
+ * route before the server starts (a module's bootstrap listener is the place).
+ */
+export class WebSocketRoutes {
+    protected routes = new Map<string, WebSocketRoute>();
+
+    add(route: WebSocketRoute): void {
+        if (this.routes.has(route.path)) throw new Error(`A WebSocket route for ${route.path} is already registered.`);
+        this.routes.set(route.path, route);
+    }
+
+    /** The route for a request URL (path and optional query string), if one takes it. */
+    match(url: string | undefined): WebSocketRoute | undefined {
+        if (0 === this.routes.size || undefined === url) return undefined;
+        const query = url.indexOf('?');
+        return this.routes.get(-1 === query ? url : url.slice(0, query));
+    }
+}
+
 export class RpcServer implements RpcServerInterface {
+    constructor(protected webSocketRoutes: WebSocketRoutes = new WebSocketRoutes()) {}
+
     /**
      * Creates the underlying WebSocket server. Extracted as a protected seam so it can be
      * overridden in tests (inject a fake `RpcServer` subclass) without module-mocking `ws` —
@@ -125,6 +176,13 @@ export class RpcServer implements RpcServerInterface {
         const server = this.createWebSocketServer(options);
 
         server.on('connection', (ws, req: HttpRequest) => {
+            // A path the application serves itself (`WebSocketRoutes`) is not an RPC connection.
+            const route = this.webSocketRoutes.match(req.url);
+            if (route) {
+                route.connection(ws, req);
+                return;
+            }
+
             const connection = createRpcConnection(
                 {
                     writeBinary(message) {

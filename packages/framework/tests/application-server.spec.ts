@@ -13,7 +13,7 @@ import { expect, jest } from '@deepkit/run/expect';
 import { ApplicationServer, onServerBootstrap, onServerBootstrapDone, onServerMainBootstrap, onServerMainBootstrapDone, onServerShutdown } from '../src/application-server.js';
 import { FrameworkModule } from '../src/module.js';
 import { createTestingApp } from '../src/testing.js';
-import { RpcServer, RpcServerInterface, WebWorker } from '../src/worker.js';
+import { RpcServer, RpcServerInterface, WebSocketRoutes, WebWorker } from '../src/worker.js';
 
 // node:test note: jest.mock('ws') is not portable. node:test's mock.module() only intercepts
 // relative specifiers (not bare node_modules ids like 'ws') under the @deepkit/run loader, so the
@@ -450,6 +450,47 @@ describe('application-server', () => {
             // A binary frame is still an RPC message and reaches the kernel connection.
             onMessage(new Uint8Array([5, 0, 0, 0, 0]), true);
             expect(fed).toHaveLength(1);
+        });
+
+        it('hands the sockets of a registered path to its route, and no other', () => {
+            // The RPC WebSocket server answers every upgrade path, so a second protocol on the port
+            // (GraphQL subscriptions) had nowhere to live. A route takes ONE exact path; what it
+            // takes never becomes an RPC connection, and every other path still does.
+            let onConnection: Function | undefined;
+            class FakeRpcServer extends RpcServer {
+                protected createWebSocketServer(): any {
+                    return {
+                        on: (event: string, callback: Function) => {
+                            if ('connection' === event) onConnection = callback;
+                        },
+                        close: jest.fn(),
+                    };
+                }
+            }
+            const socketOf = () => ({ on: jest.fn(), close: jest.fn(), send: jest.fn(), bufferedAmount: 0, protocol: '' });
+
+            const routes = new WebSocketRoutes();
+            const taken: Array<{ socket: unknown; url: string | undefined }> = [];
+            routes.add({ path: '/graphql', connection: (socket, request) => void taken.push({ socket, url: request.url }) });
+            expect(() => routes.add({ path: '/graphql', connection: () => undefined })).toThrow('already registered');
+
+            const rpcConnections: unknown[] = [];
+            new FakeRpcServer(routes).start({}, transport => (rpcConnections.push(transport), { feed: jest.fn(), close: jest.fn() }) as any);
+
+            const routed = socketOf();
+            onConnection!(routed, { url: '/graphql', getRemoteAddress: () => '127.0.0.1' } as unknown as HttpRequest);
+            const routedWithQuery = socketOf();
+            onConnection!(routedWithQuery, { url: '/graphql?x=1', getRemoteAddress: () => '127.0.0.1' } as unknown as HttpRequest);
+            expect(taken.map(entry => entry.socket)).toEqual([routed, routedWithQuery]);
+            expect(rpcConnections).toHaveLength(0);
+            // The route owns the socket: the RPC transport attached no listener to it.
+            expect(routed.on).not.toHaveBeenCalled();
+
+            for (const url of ['/', '/graphql/x', '/graphqlx', undefined]) {
+                onConnection!(socketOf(), { url, getRemoteAddress: () => '127.0.0.1' } as unknown as HttpRequest);
+            }
+            expect(rpcConnections).toHaveLength(4);
+            expect(taken).toHaveLength(2);
         });
     });
 });
