@@ -15,6 +15,7 @@ import {
     ResourceContents,
     ServerCapabilities,
     ToolDefinition,
+    cacheHintFor,
     invalidParams,
     invalidRequest,
     methodNotFound,
@@ -133,7 +134,11 @@ export class McpServer {
             }
             const meta = this.requireMeta(envelope.params);
             const result = yield* this.dispatch(envelope.method, envelope.params, meta, context);
-            yield { kind: 'response', message: { jsonrpc: '2.0', id, result: this.complete(result) }, httpStatus: 200 };
+            yield {
+                kind: 'response',
+                message: { jsonrpc: '2.0', id, result: this.complete(envelope.method, result) },
+                httpStatus: 200,
+            };
         } catch (error) {
             const protocolError =
                 error instanceof McpProtocolError
@@ -183,8 +188,18 @@ export class McpServer {
         return meta;
     }
 
-    private complete(result: Record<string, unknown>): Record<string, unknown> {
-        return { resultType: 'complete', ...result, _meta: { [META.serverInfo]: this.options.serverInfo } };
+    /**
+     * The fields every result of this revision carries, added in ONE place: `resultType`,
+     * the server identity in `_meta`, and — on a CacheableResult (`cacheHintFor`, which
+     * says why they are required) — `cacheScope` and `ttlMs`.
+     */
+    private complete(method: string, result: Record<string, unknown>): Record<string, unknown> {
+        return {
+            resultType: 'complete',
+            ...result,
+            ...cacheHintFor(method),
+            _meta: { [META.serverInfo]: this.options.serverInfo },
+        };
     }
 
     // ── Dispatch ───────────────────────────────────────────────
