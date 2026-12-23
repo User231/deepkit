@@ -492,6 +492,37 @@ describe('application-server', () => {
             expect(rpcConnections).toHaveLength(4);
             expect(taken).toHaveLength(2);
         });
+
+        it('agrees the subprotocol a route speaks, wherever the client listed it', () => {
+            // `ws` agrees the FIRST subprotocol a client offers. A client that speaks two (Python's
+            // `gql` offers `graphql-ws` and then `graphql-transport-ws`) was so agreed the one the
+            // route does not speak, and refused. A route that names its protocols chooses among the
+            // offered ones; every other upgrade keeps the first offered.
+            let options: any;
+            class FakeRpcServer extends RpcServer {
+                protected createWebSocketServer(given: any): any {
+                    options = given;
+                    return { on: jest.fn(), close: jest.fn() };
+                }
+            }
+            const routes = new WebSocketRoutes();
+            routes.add({ path: '/graphql', protocols: ['graphql-transport-ws'], connection: () => undefined });
+            routes.add({ path: '/plain', connection: () => undefined });
+            new FakeRpcServer(routes).start({}, () => ({ feed: jest.fn(), close: jest.fn() }) as any);
+
+            const agreed = (offered: Iterable<string>, url: string | undefined) => options.handleProtocols(offered, { url });
+            // `ws@7` hands the offer over as an array, `ws@8` as a Set.
+            expect(agreed(['graphql-ws', 'graphql-transport-ws'], '/graphql')).toBe('graphql-transport-ws');
+            expect(agreed(new Set(['graphql-ws', 'graphql-transport-ws']), '/graphql?x=1')).toBe('graphql-transport-ws');
+            expect(agreed(['graphql-transport-ws'], '/graphql')).toBe('graphql-transport-ws');
+            // None of the route's protocols offered: none agreed, and the route decides.
+            expect(agreed(['graphql-ws'], '/graphql')).toBe(false);
+            // A route that names none, and the RPC socket: the first offered, as before.
+            expect(agreed(['b', 'a'], '/plain')).toBe('b');
+            expect(agreed(new Set(['b', 'a']), '/')).toBe('b');
+            expect(agreed([], '/')).toBe(false);
+            expect(agreed(['b'], undefined)).toBe('b');
+        });
     });
 });
 

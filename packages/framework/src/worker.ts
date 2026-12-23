@@ -114,7 +114,10 @@ export interface RpcServerInterface {
  * application that serves one does not import `ws` itself.
  */
 export interface WebSocketRouteSocket {
-    /** The subprotocol agreed in the handshake (the first the client offered), `''` when it offered none. */
+    /**
+     * The subprotocol agreed in the handshake, `''` when none was: the route's choice among what the
+     * client offered when the route names its {@link WebSocketRoute.protocols}, else the first offered.
+     */
     readonly protocol: string;
     send(data: string | Uint8Array): void;
     close(code?: number, reason?: string): void;
@@ -134,6 +137,14 @@ export interface WebSocketRouteSocket {
 export interface WebSocketRoute {
     /** The request path whose upgrades this route takes, exactly, without the query string (`/graphql`). */
     path: string;
+    /**
+     * The subprotocols this route speaks, in ITS order of preference. The handshake then agrees the
+     * first of them the client offered, wherever the client put it in its own list, and none when
+     * the client offered none of them (the route sees `protocol === ''` and decides what that is
+     * worth). Left out, the handshake agrees the first the client offered — which for a client that
+     * speaks two protocols and lists the other one first is a protocol this route does not speak.
+     */
+    protocols?: readonly string[];
     /** Called once per accepted socket; the route owns it from here. */
     connection(socket: WebSocketRouteSocket, request: HttpRequest): void;
 }
@@ -156,6 +167,21 @@ export class WebSocketRoutes {
         const query = url.indexOf('?');
         return this.routes.get(-1 === query ? url : url.slice(0, query));
     }
+
+    /**
+     * The subprotocol the handshake of a request agrees, out of what its client offered (`ws`'s
+     * `handleProtocols`: an array in `ws@7`, a Set in `ws@8`); `false` agrees none. A route that
+     * names its protocols chooses; every other upgrade keeps `ws`'s own rule, the first offered.
+     */
+    selectProtocol(offered: Iterable<string>, url: string | undefined): string | false {
+        const served = this.match(url)?.protocols;
+        if (undefined === served) {
+            for (const protocol of offered) return protocol;
+            return false;
+        }
+        const asked = new Set(offered);
+        return served.find(protocol => asked.has(protocol)) ?? false;
+    }
 }
 
 export class RpcServer implements RpcServerInterface {
@@ -173,7 +199,11 @@ export class RpcServer implements RpcServerInterface {
     }
 
     start(options: RpcServerOptions, createRpcConnection: RpcServerCreateConnection): RpcServerListener {
-        const server = this.createWebSocketServer(options);
+        const server = this.createWebSocketServer({
+            ...options,
+            handleProtocols: (offered: Iterable<string>, request: { url?: string }) =>
+                this.webSocketRoutes.selectProtocol(offered, request.url),
+        });
 
         server.on('connection', (ws, req: HttpRequest) => {
             // A path the application serves itself (`WebSocketRoutes`) is not an RPC connection.
