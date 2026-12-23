@@ -113,6 +113,42 @@ export type ResourceContents =
     | { uri: string; mimeType?: string; text: string }
     | { uri: string; mimeType?: string; blob: string };
 
+/** The caching hint every CacheableResult carries (basic/index.md § CacheableResult). */
+export interface CacheHint {
+    /** `private`: reusable only within the same authorization context; `public`: by any cache, across callers. */
+    cacheScope: 'private' | 'public';
+    /** How long the client MAY treat the result as fresh, in milliseconds; 0 = stale at once. */
+    ttlMs: number;
+}
+
+/**
+ * The methods whose result is a CacheableResult in this revision. The specification
+ * makes `cacheScope` and `ttlMs` REQUIRED on each of them, and a strict client refuses
+ * a result without them: the official Python SDK (mcp 2.0.0) fails `tools/list` with
+ * "ListToolsResult: cacheScope Field required, ttlMs Field required". Lenient clients
+ * (Claude Code) never noticed, which is how this server shipped without them.
+ */
+export const CACHEABLE_METHODS: readonly string[] = [
+    'server/discover',
+    'tools/list',
+    'resources/list',
+    'resources/templates/list',
+    'resources/read',
+    'prompts/list',
+];
+
+/**
+ * The hint this package answers: `private`, because a tool list may be filtered per
+ * caller (`listable`) and a resource may carry the caller's data; `0`, because nothing
+ * here promises a list or a resource is still the same a moment later.
+ */
+export const CACHE_HINT: Readonly<CacheHint> = { cacheScope: 'private', ttlMs: 0 };
+
+/** The hint `method`'s result must carry, or nothing when its result is not cacheable (`tools/call`, `ping`). */
+export function cacheHintFor(method: string): CacheHint | undefined {
+    return CACHEABLE_METHODS.includes(method) ? { ...CACHE_HINT } : undefined;
+}
+
 export interface ServerCapabilities {
     tools?: { listChanged?: boolean };
     resources?: { listChanged?: boolean; subscribe?: boolean };

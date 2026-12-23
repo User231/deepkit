@@ -4,7 +4,7 @@ import { expect } from '@deepkit/run/expect';
 import { MinLength, Positive, integer } from '@deepkit/type';
 
 import { mcp } from '../src/decorator.js';
-import { ERROR, MCP_PROTOCOL_VERSION, META } from '../src/protocol.js';
+import { CACHE_HINT, ERROR, MCP_PROTOCOL_VERSION, META, cacheHintFor } from '../src/protocol.js';
 import { McpCallContext, McpRegistry } from '../src/registry.js';
 import { McpFrame, McpServer, structuredContentOf } from '../src/server.js';
 
@@ -113,6 +113,17 @@ async function result(message: unknown, context = {}): Promise<any> {
     return 'result' in last.message ? last.message.result : undefined;
 }
 
+/** A CacheableResult carries both fields the revision makes REQUIRED (a strict client refuses it otherwise); any other result carries neither. */
+function expectCacheable(r: any, cacheable = true): void {
+    if (cacheable) {
+        expect(r.cacheScope).toBe('private');
+        expect(r.ttlMs).toBe(0);
+    } else {
+        expect('cacheScope' in r).toBe(false);
+        expect('ttlMs' in r).toBe(false);
+    }
+}
+
 async function error(message: unknown): Promise<{ code: number; message: string; data?: unknown; httpStatus: number; id: unknown }> {
     const out = await frames(message);
     expect(out).toHaveLength(1);
@@ -128,15 +139,36 @@ test('server/discover answers the supported revision, the capabilities, the inst
     expect(r.capabilities).toEqual({ tools: { listChanged: false }, resources: { listChanged: false, subscribe: false } });
     expect(r.instructions).toBe('Use echo.');
     expect(r._meta).toEqual({ [META.serverInfo]: { name: 'fake', version: '0.0.1' } });
+    expectCacheable(r);
 });
 
-test('ping is an empty complete result', async () => {
+test('ping is an empty complete result, not a cacheable one', async () => {
     const r = await result(request('ping'));
     expect(r.resultType).toBe('complete');
+    expectCacheable(r, false);
+});
+
+test('every cacheable result carries cacheScope and ttlMs; a tool call does not', async () => {
+    for (const [method, params] of [
+        ['server/discover', {}],
+        ['tools/list', {}],
+        ['resources/list', {}],
+        ['resources/templates/list', {}],
+        ['resources/read', { uri: 'mz://status' }],
+    ] as const) {
+        const r = await result(request(method, params));
+        expect(r.resultType).toBe('complete');
+        expectCacheable(r);
+    }
+    expectCacheable(await result(request('tools/call', { name: 'noInput' })), false);
+    expectCacheable(await result(request('tools/call', { name: 'fail' })), false);
+    expect(cacheHintFor('prompts/list')).toEqual(CACHE_HINT);
+    expect(cacheHintFor('tools/call')).toBeUndefined();
 });
 
 test('tools/list is deterministic, in declaration order, with schemas from reflection and the doc comment as description', async () => {
     const r = await result(request('tools/list'));
+    expectCacheable(r);
     expect(r.tools.map((t: any) => t.name)).toEqual(['echo', 'fail', 'slow', 'noInput', 'big', 'meta']);
     expect(JSON.stringify((await result(request('tools/list'))).tools)).toBe(JSON.stringify(r.tools));
     const echo = r.tools[0];
@@ -310,12 +342,16 @@ test('the call context carries the request _meta and the principal', async () =>
 
 test('resources: list, templates, read by uri and by template; a missing one is -32602', async () => {
     const list = await result(request('resources/list'));
+    expectCacheable(list);
     expect(list.resources).toEqual([{ uri: 'mz://status', name: 'status', mimeType: 'application/json' }]);
     const templates = await result(request('resources/templates/list'));
+    expectCacheable(templates);
     expect(templates.resourceTemplates).toEqual([{ uriTemplate: 'mz://logs/{app}', name: 'logs', description: "The last lines of one app's log.", mimeType: 'text/plain' }]);
     const status = await result(request('resources/read', { uri: 'mz://status' }));
+    expectCacheable(status);
     expect(status.contents).toEqual([{ uri: 'mz://status', mimeType: 'application/json', text: JSON.stringify({ up: true }, null, 2) }]);
     const logs = await result(request('resources/read', { uri: 'mz://logs/backend' }));
+    expectCacheable(logs);
     expect(logs.contents).toEqual([{ uri: 'mz://logs/backend', mimeType: 'text/plain', text: 'log of backend' }]);
     const missing = await error(request('resources/read', { uri: 'mz://nope' }));
     expect(missing.code).toBe(ERROR.invalidParams);
