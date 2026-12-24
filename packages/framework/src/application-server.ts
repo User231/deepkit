@@ -92,6 +92,7 @@ type ApplicationServerConfig = Pick<
     | 'debug'
     | 'debugUrl'
     | 'gracefulShutdownTimeout'
+    | 'maxPayload'
     | 'compression'
     | 'http'
     | 'logStartup'

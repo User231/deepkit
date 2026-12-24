@@ -98,6 +98,11 @@ export class FrameworkConfig {
      */
     server?: any;
 
+    /**
+     * @description The largest WebSocket message, in bytes, the server reads: the RPC socket's and
+     * every application route's (`WebSocketRoutes`). A longer message closes its socket with code
+     * 1009. Unset is the default of `ws`, 100 MiB. An HTTP body has its own limit, `http.maxBodySize`.
+     */
     maxPayload?: number;
 
     /**

@@ -408,6 +408,42 @@ describe('application-server', () => {
             await applicationServer.close();
         });
 
+        test('builds its WebSocket server with the configured message limit, and with none when unset', async () => {
+            // A socket message was read at any size `ws` allows (100 MiB) whatever `maxPayload` said:
+            // the option was declared in the config and never handed to the server.
+            async function optionsWith(maxPayload: number | undefined): Promise<any> {
+                const createServerCalls: any[] = [];
+                class SpyRpcServer extends RpcServer {
+                    protected createWebSocketServer(options: any): any {
+                        createServerCalls.push(options);
+                        return { on: jest.fn(), close: jest.fn() };
+                    }
+                }
+
+                @rpc.controller('test')
+                class MyController {}
+
+                const app = new App({
+                    controllers: [MyController],
+                    providers: [{ provide: RpcServer, useClass: SpyRpcServer }],
+                    imports: [
+                        new FrameworkModule({
+                            broker: { startOnBootstrap: false },
+                            ...(maxPayload === undefined ? {} : { maxPayload }),
+                        }),
+                    ],
+                });
+                const applicationServer = app.get(ApplicationServer);
+                await applicationServer.start();
+                await applicationServer.close();
+                expect(createServerCalls.length).toBe(1);
+                return createServerCalls[0];
+            }
+
+            expect((await optionsWith(4096)).maxPayload).toBe(4096);
+            expect('maxPayload' in (await optionsWith(undefined))).toBe(false);
+        });
+
         test('refuses a text frame instead of feeding it to the binary reader', () => {
             // The RPC WebSocket server answers EVERY upgrade path of the app's port, so a client
             // of some other protocol (graphql-ws, socket.io) lands here and opens with a TEXT

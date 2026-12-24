@@ -59,6 +59,12 @@ export interface WebServerOptions {
     http: HttpConfig;
 
     /**
+     * The largest WebSocket message, in bytes, the server reads. A longer one closes its socket
+     * (code 1009). Unset is `ws`'s own default, 100 MiB.
+     */
+    maxPayload?: number;
+
+    /**
      * When external server should be used. If this is set, all other options are ignored.
      */
     server?: Server;
@@ -103,6 +109,8 @@ export interface RpcServerCreateConnection {
 
 export interface RpcServerOptions {
     server?: http.Server | https.Server;
+    /** The largest message, in bytes, a socket of this server reads. Unset is `ws`'s own default. */
+    maxPayload?: number;
 }
 
 export interface RpcServerInterface {
@@ -443,24 +451,35 @@ export class WebWorker {
         this.startRpc();
     }
 
+    /** What the WebSocket server of one http(s) server is built with: the server, and the message limit when one is set. */
+    private rpcServerOptions(server: http.Server | https.Server): RpcServerOptions {
+        return this.options.maxPayload === undefined ? { server } : { server, maxPayload: this.options.maxPayload };
+    }
+
     private startRpc() {
         if (this.server) {
-            this.rpcListener = this.rpcServer.start({ server: this.server }, (transport, request?: HttpRequest) => {
-                if (this.shuttingDown) {
-                    transport.close();
-                    throw new Error('Server is shutting down');
-                }
-                return createRpcConnection(this.injectorContext, this.rpcKernel, transport, request);
-            });
+            this.rpcListener = this.rpcServer.start(
+                this.rpcServerOptions(this.server),
+                (transport, request?: HttpRequest) => {
+                    if (this.shuttingDown) {
+                        transport.close();
+                        throw new Error('Server is shutting down');
+                    }
+                    return createRpcConnection(this.injectorContext, this.rpcKernel, transport, request);
+                },
+            );
         }
         if (this.servers) {
-            this.rpcListener = this.rpcServer.start({ server: this.servers }, (transport, request?: HttpRequest) => {
-                if (this.shuttingDown) {
-                    transport.close();
-                    throw new Error('Server is shutting down');
-                }
-                return createRpcConnection(this.injectorContext, this.rpcKernel, transport, request);
-            });
+            this.rpcListener = this.rpcServer.start(
+                this.rpcServerOptions(this.servers),
+                (transport, request?: HttpRequest) => {
+                    if (this.shuttingDown) {
+                        transport.close();
+                        throw new Error('Server is shutting down');
+                    }
+                    return createRpcConnection(this.injectorContext, this.rpcKernel, transport, request);
+                },
+            );
         }
     }
 
