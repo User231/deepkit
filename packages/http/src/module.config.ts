@@ -141,6 +141,21 @@ export class HttpConfig {
     parser: HttpParserOptions = {};
 
     /**
+     * The most bytes of a request body the server holds in memory at once: what
+     * `HttpRequest.readBody()` / `readBodyText()` answer, and with them the RPC
+     * bridge and every route that reads its own body. A longer body is refused
+     * with 413 — at once when `Content-Length` says so, otherwise at the byte
+     * that crosses the line — and the rest of it is discarded, not kept.
+     *
+     * Not the limit of an upload: file parts are written to disk as they arrive
+     * and are bounded by `parser.maxFileSize` / `parser.maxTotalFileSize`, form
+     * fields by `parser.maxFieldsSize`.
+     *
+     * Unset = no limit, as before.
+     */
+    maxBodySize?: number;
+
+    /**
      * Limits maximum incoming headers count. If set to 0, no limit will be applied.
      */
     maxHeadersCount?: number;

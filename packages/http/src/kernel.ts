@@ -16,6 +16,7 @@ import {
     incomingMessageToHttpRequest,
     serverResponseToHttpResponse,
 } from './model.js';
+import { HttpConfig } from './module.config.js';
 import { HttpRouter } from './router.js';
 
 interface HttpKernelHandleOptions {
@@ -46,6 +47,7 @@ export class HttpKernel {
         protected injectorContext: InjectorContext,
         protected logger: LoggerInterface,
         protected stopwatch: Stopwatch,
+        protected config: HttpConfig,
     ) {
         this.setHttpRequest = injectorContext.setter(undefined, HttpRequest);
         this.setHttpResponse = injectorContext.setter(undefined, HttpResponse);
@@ -118,6 +120,8 @@ export class HttpKernel {
         this.setInjectorContext(httpInjectorContext, httpInjectorContext.scope);
 
         req.throwErrorOnNotFound = options.throwOnNotFound || false;
+        // Before any listener runs: whoever reads this body reads at most this much of it.
+        req.maxBodySize = this.config.maxBodySize;
 
         const frame = this.stopwatch.start(req.method + ' ' + req.getUrl(), FrameCategory.http, true);
         const workflow = httpWorkflow.create('start', this.eventDispatcher, this.stopwatch, httpInjectorContext);

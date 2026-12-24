@@ -14,6 +14,7 @@ import { Writable } from 'node:stream';
 import { DeepkitError, TypeAnnotation, asyncOperation, isArray } from '@deepkit/core';
 import { ReflectionKind, Type, ValidationErrorItem, typeAnnotation } from '@deepkit/type';
 
+import { HttpPayloadTooLargeError } from './http.js';
 import { UploadedFile } from './router.js';
 
 export class HttpResponse extends ServerResponse {
@@ -28,19 +29,49 @@ export class HttpResponse extends ServerResponse {
  * The result will be cached in the request object as `request.body`.
  *
  * Deepkit's router will automatically use `request.body` if available.
+ *
+ * With `maxBytes`, a body longer than that is refused with
+ * {@link HttpPayloadTooLargeError} (413) instead of being held in memory: at
+ * once when `Content-Length` already says so, otherwise at the chunk that
+ * crosses the line. What was read is dropped and the rest is left to flow to
+ * nowhere — Node discards an unread body when the response ends — so a caller
+ * cannot make the process hold more than `maxBytes` of one request.
  */
-export function readBody(request: IncomingMessage): Promise<Buffer> {
+export function readBody(request: IncomingMessage, maxBytes?: number): Promise<Buffer> {
     return asyncOperation((resolve, reject) => {
-        const chunks: Buffer[] = [];
-        request.on('data', (chunk: Buffer) => {
+        const limit = maxBytes === undefined ? Infinity : maxBytes;
+        const tooLarge = () =>
+            new HttpPayloadTooLargeError(`The request body is larger than the ${limit} bytes this server reads.`);
+
+        const declared = Number(request.headers['content-length']);
+        if (declared > limit) {
+            reject(tooLarge());
+            return;
+        }
+
+        let chunks: Buffer[] = [];
+        let received = 0;
+        const onData = (chunk: Buffer) => {
+            received += chunk.byteLength;
+            if (received > limit) {
+                chunks = [];
+                request.off('data', onData);
+                request.off('end', onEnd);
+                // Keep the stream flowing: nothing listens, so nothing is kept.
+                request.resume();
+                reject(tooLarge());
+                return;
+            }
             chunks.push(chunk);
-        });
-        request.on('end', () => {
+        };
+        const onEnd = () => {
             const body = Buffer.concat(chunks);
             //the router uses this now instead of trying to read the body again
             (request as HttpRequest).body = body;
             resolve(body);
-        });
+        };
+        request.on('data', onData);
+        request.on('end', onEnd);
         request.on('error', (error: Error) => {
             reject(error);
         });
@@ -418,9 +449,15 @@ export class HttpRequest extends IncomingMessage {
      */
     public body?: Buffer;
 
+    /**
+     * The most bytes {@link readBody} reads into memory (`HttpConfig.maxBodySize`,
+     * set by the kernel on every request it handles); undefined = no limit.
+     */
+    public maxBodySize?: number;
+
     async readBody(): Promise<Buffer> {
         if (this.body) return this.body;
-        return await readBody(this);
+        return await readBody(this, this.maxBodySize);
     }
 
     async readBodyText(): Promise<string> {

@@ -131,15 +131,29 @@ function parseBody(options: HttpParserOptions, req: HttpRequest, foundFiles: { [
             parseData(fields, files);
         }
 
-        const chunks: Buffer[] = [];
+        // The body is kept beside the parse so a later reader finds it in
+        // `req.body` — but only a body the server would have read into memory
+        // anyway. An upload is written to disk by the parser as it arrives;
+        // keeping a second copy of it here held every uploaded file in memory
+        // whole. Past `maxBodySize` the copy is dropped and no longer made.
+        let chunks: Buffer[] | undefined = [];
+        let kept = 0;
+        const keepUpTo = req.maxBodySize === undefined ? Infinity : req.maxBodySize;
 
         function read(chunk: Buffer) {
+            if (!chunks) return;
+            kept += chunk.byteLength;
+            if (kept > keepUpTo) {
+                chunks = undefined;
+                req.off('data', read);
+                return;
+            }
             chunks.push(chunk);
         }
 
         req.on('data', read);
         req.once('end', () => {
-            req.body = Buffer.concat(chunks);
+            if (chunks) req.body = Buffer.concat(chunks);
             req.off('data', read);
         });
         req.once('error', () => req.off('data', read));
