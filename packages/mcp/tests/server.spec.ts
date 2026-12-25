@@ -335,6 +335,20 @@ test('a result past the text budget is cut, the cut named, and structuredContent
     expect(r.structuredContent).toBeUndefined();
 });
 
+test('without a budget a large result is answered whole, as text and as structuredContent', async () => {
+    const unlimited = new McpServer({ registry, serverInfo: { name: 'fake', version: '0.0.1' } });
+    const out: McpFrame[] = [];
+    for await (const frame of unlimited.handle(request('tools/call', { name: 'big', arguments: { rows: 20000 } }))) out.push(frame);
+    const last = out[out.length - 1];
+    if (last.kind !== 'response' || !('result' in last.message)) throw new Error('unreachable');
+    const r = last.message.result as any;
+    expect(r.isError).toBe(false);
+    expect(r.content[0].text.length).toBeGreaterThan(64 * 1024);
+    expect(r.content[0].text).not.toContain('[cut at');
+    expect(JSON.parse(r.content[0].text)).toHaveLength(20000);
+    expect(r.structuredContent.items).toHaveLength(20000);
+});
+
 test('the call context carries the request _meta and the principal', async () => {
     const r = await result(request('tools/call', { name: 'meta', arguments: {} }, 1, { [META.traceparent]: '00-abc-def-01' }), { principal: { userId: 'u1' } });
     expect(r.structuredContent).toEqual({ traceparent: '00-abc-def-01', principal: { userId: 'u1' } });

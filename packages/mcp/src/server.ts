@@ -74,7 +74,13 @@ export interface McpServerOptions {
      * `authorize`. Unset = every tool.
      */
     listable?: (tool: McpTool, context: McpRequestContext) => boolean | Promise<boolean>;
-    /** The text block's budget; a result past it is cut and the cut is named. Default 64 KiB. */
+    /**
+     * A budget for a tool result, in characters of its JSON text: a result past it
+     * is cut, the cut is named, and `structuredContent` is withheld (the cut text is
+     * not JSON). Unset = NO limit — a result is answered whole. Bounding an answer is
+     * the tool's own business (a page size, a selection of fields): a blind cut loses
+     * whatever came last and leaves the caller no way to ask for it.
+     */
     maxTextChars?: number;
 }
 
@@ -100,7 +106,7 @@ export class McpServer {
     private readonly maxTextChars: number;
 
     constructor(private readonly options: McpServerOptions) {
-        this.maxTextChars = options.maxTextChars ?? 64 * 1024;
+        this.maxTextChars = options.maxTextChars ?? Infinity;
     }
 
     get registry(): McpRegistry {
@@ -338,7 +344,7 @@ export class McpServer {
         }
     }
 
-    /** A tool result: the JSON as text (cut at the budget), and the value as `structuredContent` (`structuredContentOf`). */
+    /** A tool result: the JSON as text (cut at the budget, where the server was given one), and the value as `structuredContent` (`structuredContentOf`). */
     private toolResult(value: unknown): Record<string, unknown> {
         if (value === undefined) return { content: [], isError: false };
         const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
