@@ -36,7 +36,7 @@
   },
   "dependencies": {
     "formidable": "3.5.4",
-    "qs": "6.15.2",
+    "qs": "6.17.2",
     "send": "1.2.1"
   },
   "devDependencies": {

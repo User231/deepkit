@@ -41,23 +41,31 @@
     "@deepkit/stopwatch": "^2.0.0",
     "@deepkit/template": "^2.0.0",
     "@deepkit/type": "^2.0.0",
-    "@deepkit/workflow": "^2.0.0"
+    "@deepkit/workflow": "^2.0.0",
+    "jimp": "1.7.0",
+    "probe-image-size": "7.5.0"
+  },
+  "peerDependenciesMeta": {
+    "jimp": {
+      "optional": true
+    },
+    "probe-image-size": {
+      "optional": true
+    }
   },
   "dependencies": {
     "@deepkit/framework-debug-api": "^2.0.0",
     "@types/ws": "7.4.7",
     "buffer": "5.7.1",
-    "compression": "1.8.1",
+    "compression": "1.8.2",
     "fs-extra": "9.1.0",
-    "jimp": "1.6.1",
     "md5": "2.3.0",
     "mime-types": "2.1.35",
     "nice-table": "1.1.0",
     "pirates": "4.0.7",
-    "probe-image-size": "7.3.0",
     "selfsigned": "2.4.1",
     "sift": "7.0.1",
-    "ws": "7.5.11"
+    "ws": "7.5.16"
   },
   "devDependencies": {
     "@deepkit/app": "^2.0.0",
@@ -83,6 +91,8 @@
     "@types/mime-types": "2.1.4",
     "@types/node": "22.19.21",
     "@types/ws": "7.4.7",
+    "jimp": "1.7.0",
+    "probe-image-size": "7.5.0",
     "rxjs": "7.8.2"
   },
   "gitHead": "56081823b559bb68b77a8781957af5d9c2e019a7"

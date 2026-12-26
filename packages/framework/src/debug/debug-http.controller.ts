@@ -1,7 +1,4 @@
-import { Jimp } from 'jimp';
 import mime from 'mime-types';
-//@ts-ignore
-import * as imageSize from 'probe-image-size';
 
 import { formatError } from '@deepkit/core';
 import { Filesystem } from '@deepkit/filesystem';
@@ -24,11 +21,57 @@ function send(response: HttpResponse, data: Uint8Array, name: string, mimeType?:
     response.end(data);
 }
 
+function isModuleNotFound(error: unknown): boolean {
+    const code = error instanceof Error && 'code' in error ? error.code : undefined;
+    return code === 'MODULE_NOT_FOUND' || code === 'ERR_MODULE_NOT_FOUND';
+}
+
+/** What the preview asks of the image packages: nothing of their own types leaves this file. */
+export interface PreviewImageTools {
+    size(data: Buffer): { width?: number; height?: number } | null;
+    scaleToFit(data: Buffer, edge: number, mimeType: string): Promise<Buffer>;
+}
+
+/**
+ * The image packages of the preview, loaded on its first use.
+ *
+ * `jimp` and `probe-image-size` are OPTIONAL peers of this package: this controller is their only
+ * user and it is registered only with `debug: true`. An application that never turns the debugger
+ * on installs and loads neither (about 60 packages with their own dependencies); one that does,
+ * and has not installed them, gets its previews unscaled and one warning.
+ */
+async function importImageTools(): Promise<PreviewImageTools> {
+    const { Jimp } = await import('jimp');
+    //@ts-ignore
+    const probe = await import('probe-image-size');
+    const sizeOf = probe.default ?? probe;
+    return {
+        size: data => sizeOf.sync(data),
+        async scaleToFit(data, edge, mimeType) {
+            const image = await Jimp.read(data);
+            return await image.scaleToFit({ w: edge, h: edge }).getBuffer(mimeType as any);
+        },
+    };
+}
+
+let imageTools: Promise<PreviewImageTools | undefined> | undefined;
+
 export class DebugHttpController {
     constructor(
         protected filesystemRegistry: FilesystemRegistry,
         protected logger: Logger,
     ) {}
+
+    /** Undefined when the optional image packages are not installed: said once, in the log. */
+    protected loadImageTools(): Promise<PreviewImageTools | undefined> {
+        return (imageTools ||= importImageTools().catch(error => {
+            if (!isModuleNotFound(error)) throw error;
+            this.logger.warn(
+                `Image previews are sent unscaled: 'jimp' and 'probe-image-size' are not installed (${formatError(error)})`,
+            );
+            return undefined;
+        }));
+    }
 
     protected getFilesystem(id: number): Filesystem {
         const fs = this.filesystemRegistry.getFilesystems()[id];
@@ -59,11 +102,11 @@ export class DebugHttpController {
                 return;
             }
 
-            const size = imageSize.sync(Buffer.from(data));
-            if (size.width || 0 > 400 || size.height || 0 > 400) {
+            const tools = await this.loadImageTools();
+            const size = tools?.size(Buffer.from(data));
+            if (tools && size && (size.width || 0 > 400 || size.height || 0 > 400)) {
                 try {
-                    const img = await Jimp.read(Buffer.from(data));
-                    const buffer = await img.scaleToFit({ w: 800, h: 800 }).getBuffer(mimeType as any);
+                    const buffer = await tools.scaleToFit(Buffer.from(data), 800, mimeType);
                     send(response, buffer, file.name, mimeType, file.lastModified);
                     return;
                 } catch (error: any) {
