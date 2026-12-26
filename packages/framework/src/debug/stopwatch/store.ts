@@ -89,7 +89,7 @@ export class FileStopwatchStore extends StopwatchStore {
         }
     }
 
-    private async flushToDisk(): Promise<{ frameBytes: Uint8Array, dataBytes: Uint8Array }> {
+    private async flushToDisk(): Promise<{ frameBytes: Uint8Array; dataBytes: Uint8Array }> {
         await this.loadLastNumberRange();
 
         const frames = this.frameQueue.slice();
@@ -110,6 +110,11 @@ export class FileStopwatchStore extends StopwatchStore {
         const frameBytes = encodeFrames(frames);
         const dataBytes = encodeFrameData(frameData);
         const analyticsBytes = encodeAnalytic(analytics);
+
+        // Nothing recorded, nothing written: a store that never held a frame (the profiler is off) leaves no folder
+        // behind at close, and does not fail there for a process that may not write to its working directory.
+        if (!frameBytes.byteLength && !dataBytes.byteLength && !analyticsBytes.byteLength)
+            return { frameBytes, dataBytes };
 
         this.ensureVarDebugFolder();
         if (frameBytes.byteLength) await appendFile(this.framesPath, frameBytes);

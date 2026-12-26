@@ -20,14 +20,17 @@ export class RpcTcpServer {
         host: string,
     ) {
         this.host = parseHost(host);
-        if (this.host.isUnixSocket) {
-            if (existsSync(this.host.unixSocket)) unlinkSync(this.host.unixSocket);
-            mkdirSync(dirname(this.host.unixSocket), { recursive: true });
-        }
     }
 
     start() {
         return asyncOperation((resolve, reject) => {
+            // The socket's folder is made when the server STARTS, never when it is only constructed: the framework
+            // constructs its broker server in every application, and an application that does not start it (the
+            // default) must not write to its working directory, which a process that is not root may not own.
+            if (this.host.isUnixSocket) {
+                if (existsSync(this.host.unixSocket)) unlinkSync(this.host.unixSocket);
+                mkdirSync(dirname(this.host.unixSocket), { recursive: true });
+            }
             this.server = createServer();
 
             this.server.on('listening', () => {
