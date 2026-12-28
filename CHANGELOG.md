@@ -13,8 +13,11 @@ call: a NEW array on every call. The runtime keeps the resolved type on that arr
 10 µs for `cast`, 4 µs for `is`. Consumers resolved their types by hand at module level
 (`castFunction<T>()`, `const T = typeOf<T>()`).
 
-The compiler now moves the packed program to a module-level `const __Ω<n>`, as a named type's
-`__Ω…` is, and the call passes that constant (`hoistCallSiteType` in `compiler.ts`). It does so
+The compiler now keeps the packed program in a module-level variable, `var __Ω<n>;`, which the
+first call fills and every call passes: `cast(value, …, __Ω0 || (__Ω0 = [...]))`
+(`hoistCallSiteType` in `compiler.ts`). A `var` filled at the call, and not a `const` at the
+top, because a function can run before its module's top statements (a `vi.mock` factory moved
+above everything, a circular import in an ES module). It does so
 only when the type argument names nothing that is in scope at the call alone: a type parameter
 of an enclosing function or class, a type, class or variable declared inside one, `this`. Names
 the type argument declares itself (a mapped type's key, an `infer`, a function type's type
@@ -22,9 +25,9 @@ parameters) are its own. A call at module level runs once and is left as it was.
 read from the syntax, so the single-file transpile (the `@deepkit/run` loader, the Vite plugin)
 does the same as a program build.
 
-Measured (`packages/type/benchmarks/call-site-type.ts`): `cast<Warning[]>(x)` 9,835 → 338 ns a
-call, `is<string | number | bigint>(x)` 3,973 → 39 ns; `castFunction` built once is 201 ns.
-Tests: `type-compiler/tests/call-site-type-hoisting.spec.ts` (18, each in both ways of running
+Measured (`packages/type/benchmarks/call-site-type.ts`): `cast<Warning[]>(x)` 9,835 → 234 ns a
+call, `is<string | number | bigint>(x)` 3,973 → 31 ns; `castFunction` built once is 207 ns.
+Tests: `type-compiler/tests/call-site-type-hoisting.spec.ts` (19, each in both ways of running
 the compiler).
 
 ### BSON: a union of several array types is written and read by the member the array is

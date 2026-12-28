@@ -1315,8 +1315,8 @@ test('ReceiveType this.method direct passing', () => {
     // this.method call should use direct passing — call site has no Ω assignment
     // (the declaration-side `type = this.cast.Ω` default and body reset are still present)
     // The type argument is one module-level constant: the call is inside a method (call-site type hoisting).
-    expect(js).toMatch(/const __Ω0 = \['&'\]/);
-    expect(js).toMatch(/this\.cast\(__Ω0\)/); // direct arg passing at call site
+    expect(js).toMatch(/var __Ω0;/);
+    expect(js).toMatch(/this\.cast\(\(?__Ω0 \|\| \(__Ω0 = \['&'\]\)\)?\)/); // direct arg passing at call site
 
     const type = transpileAndReturn(code);
     expect(type).toEqual({ kind: ReflectionKind.string });

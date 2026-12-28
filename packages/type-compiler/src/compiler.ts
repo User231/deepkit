@@ -620,8 +620,8 @@ export class ReflectionTransformer implements CustomTransformer {
     protected functionTypeAssignments: Statement[] = [];
 
     /**
-     * `const __Ω<n> = [...]` statements: the packed program of a call-site type argument
-     * (`cast<T[]>(x)`), moved to the top of the file so that every call hands the SAME array to
+     * `var __Ω<n>;` statements: one module-level variable per call-site type argument
+     * (`cast<T[]>(x)`), filled by the first call, so that every call hands the SAME array to
      * the runtime, whose resolved-type cache lives on that array (see `hoistCallSiteType`).
      */
     protected callSiteTypeStatements: Statement[] = [];
@@ -3513,8 +3513,8 @@ export class ReflectionTransformer implements CustomTransformer {
      * the runtime's cache of the resolved type (`__type`, set on that array by
      * `resolveReceiveType`) is never hit: the processor runs again on each call (about 15 µs).
      *
-     * So the array is moved to a module-level constant, as a named type's `__Ω…` is — when that
-     * means the same thing. It does when the type argument names nothing that belongs to an
+     * So the array is kept in a module-level variable, made by the first call and handed to
+     * every later one — when that means the same thing. It does when the type argument names nothing that belongs to an
      * enclosing scope: no type parameter of a function or class around the call, no type, class
      * or variable declared inside one. Such a name is only in scope at the call, so its program
      * stays there. Names the type argument declares itself (a mapped type's key, an `infer`, the
@@ -3590,9 +3590,14 @@ export class ReflectionTransformer implements CustomTransformer {
         visit(typeArgument);
         if (!free) return packed;
 
+        // `var __Ω0;` at the top, filled by the first call: `__Ω0 || (__Ω0 = [...])`. Not a `const`
+        // with the array: a function can run before its module's top statements have — a test
+        // runner moves `vi.mock(…)` factories above everything, and in an ES module a circular
+        // import calls a hoisted function declaration early. A `const` read then throws.
         const name = this.f.createIdentifier('__Ω' + this.callSiteTypeCount++);
-        this.callSiteTypeStatements.push(this.f.createVariableStatement(undefined, this.f.createVariableDeclarationList([this.f.createVariableDeclaration(name, undefined, undefined, packed)], NodeFlags.Const)));
-        return name;
+        this.callSiteTypeStatements.push(this.f.createVariableStatement(undefined, this.f.createVariableDeclarationList([this.f.createVariableDeclaration(name)], NodeFlags.None)));
+        const fill = this.f.createParenthesizedExpression(this.f.createBinaryExpression(name, this.f.createToken(SyntaxKind.EqualsToken), packed));
+        return this.f.createParenthesizedExpression(this.f.createBinaryExpression(name, this.f.createToken(SyntaxKind.BarBarToken), fill));
     }
 
     /**

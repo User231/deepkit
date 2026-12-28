@@ -7,7 +7,7 @@ import { transform, transpile } from './utils.js';
 /*
  * A type argument written at a call (`cast<T[]>(x)`) is packed into an array. The runtime
  * keeps the resolved type on that array, so the array must be the SAME one on every call:
- * the compiler moves it to a module-level `const __Ω<n>` — whenever the type argument names
+ * the compiler keeps it in a module-level `var __Ω<n>`, filled by the first call — whenever the type argument names
  * nothing that is only in scope at the call. Both ways of running the compiler are held:
  * `transform` (a program, with a binder) and `transpile` (one file, no binder).
  */
@@ -32,9 +32,8 @@ test('a type argument that names only module-level types is one constant for eve
             return receive<Warning[]>(value);
         }
     `)) {
-        expect(code).toMatch(/const __Ω0 = \[/);
-        expect(bodyOfRun(code)).toContain('__Ω0');
-        expect(bodyOfRun(code)).not.toContain("'");
+        expect(code).toMatch(/var __Ω0;/);
+        expect(bodyOfRun(code)).toMatch(/__Ω0 \|\| \(__Ω0 = \[/);
     }
 });
 
@@ -45,8 +44,8 @@ test('an inline literal type and a union of primitives are hoisted', () => {
             return receive<string | number | bigint>(value);
         }
     `)) {
-        expect(code).toMatch(/const __Ω0 = \[/);
-        expect(code).toMatch(/const __Ω1 = \[/);
+        expect(code).toMatch(/var __Ω0;/);
+        expect(code).toMatch(/var __Ω1;/);
         expect(bodyOfRun(code)).toContain('__Ω0');
         expect(bodyOfRun(code)).toContain('__Ω1');
     }
@@ -59,8 +58,8 @@ test('two type arguments of one call are two constants', () => {
             return two<string, number[]>();
         }
     `)) {
-        expect(code).toMatch(/const __Ω0 = \[/);
-        expect(code).toMatch(/const __Ω1 = \[/);
+        expect(code).toMatch(/var __Ω0;/);
+        expect(code).toMatch(/var __Ω1;/);
     }
 });
 
@@ -72,8 +71,8 @@ test('a method of a class and a field initializer are hoisted', () => {
             run(value: unknown) { return receive<Warning[]>(value); }
         }
     `)) {
-        expect(code).toMatch(/const __Ω0 = \[/);
-        expect(code).toMatch(/const __Ω1 = \[/);
+        expect(code).toMatch(/var __Ω0;/);
+        expect(code).toMatch(/var __Ω1;/);
     }
 });
 
@@ -86,9 +85,9 @@ test('a name the type argument declares itself does not keep it at the call', ()
             return receive<<T>(a: T) => T>(value);
         }
     `)) {
-        expect(code).toMatch(/const __Ω0 = \[/);
-        expect(code).toMatch(/const __Ω1 = \[/);
-        expect(code).toMatch(/const __Ω2 = \[/);
+        expect(code).toMatch(/var __Ω0;/);
+        expect(code).toMatch(/var __Ω1;/);
+        expect(code).toMatch(/var __Ω2;/);
     }
 });
 
@@ -141,7 +140,7 @@ const STAYS: Record<string, string> = {
 for (const [name, source] of Object.entries(STAYS)) {
     test(`stays at the call: ${name}`, () => {
         for (const code of both(source)) {
-            expect(code).not.toMatch(/const __Ω\d+ = /);
+            expect(code).not.toMatch(/__Ω\d+\b/);
         }
     });
 }
@@ -151,7 +150,7 @@ test('a call at module level runs once and is left as it is', () => {
         interface Warning { code: string }
         export const once = receive<Warning[]>();
     `)) {
-        expect(code).not.toMatch(/const __Ω\d+ = /);
+        expect(code).not.toMatch(/__Ω\d+\b/);
     }
 });
 
@@ -160,7 +159,7 @@ test('a module-level variable does not keep the functions under it at the call',
         interface Warning { code: string }
         export const run = (value: unknown) => receive<Warning[]>(value);
     `)) {
-        expect(code).toMatch(/const __Ω0 = \[/);
+        expect(code).toMatch(/var __Ω0;/);
     }
 });
 
@@ -171,8 +170,8 @@ test('a target the compiler cannot resolve gets the constant through the side ch
             return reader.read<Warning[]>(value);
         }
     `)) {
-        expect(code).toMatch(/const __Ω0 = \[/);
-        expect(bodyOfRun(code)).toMatch(/\.Ω = __Ω0/);
+        expect(code).toMatch(/var __Ω0;/);
+        expect(bodyOfRun(code)).toMatch(/\.Ω = \(?__Ω0 \|\| \(__Ω0 = \[/);
     }
 });
 
@@ -183,6 +182,28 @@ test('a call that passes no type emits no constant', () => {
             return plain<string[]>(value);
         }
     `)) {
-        expect(code).not.toMatch(/const __Ω\d+ = /);
+        expect(code).not.toMatch(/__Ω\d+\b/);
     }
+});
+
+test('the variable is filled by the first call, so a function that runs before the module body still works', () => {
+    // What a test runner does when it moves a `vi.mock(…)` factory above everything, and what a
+    // circular import does in an ES module: the function runs before the file's top statements.
+    const code = transpile({
+        app: `
+            type ReceiveType<T> = unknown;
+            function receive<T>(type?: ReceiveType<T>): unknown { return type; }
+            export function run() { return receive<string[]>(); }
+        `,
+    }).app;
+    expect(code).toMatch(/var __Ω0;/);
+    // The declaration is moved to the END: a `const` holding the array there would throw on the early calls.
+    const body = code
+        .replace(/var __Ω0;\n?/, '')
+        .replace(/^.*__esModule.*$/m, '')
+        .replace(/^exports\..*$/gm, '')
+        .replace(/"use strict";/, '');
+    const early = new Function(`"use strict"; const first = run(); const second = run(); ${body}; var __Ω0; return [first, second];`)();
+    expect(Array.isArray(early[0])).toBe(true);
+    expect(early[0]).toBe(early[1]);
 });
