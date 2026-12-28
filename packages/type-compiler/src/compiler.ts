@@ -620,6 +620,16 @@ export class ReflectionTransformer implements CustomTransformer {
     protected functionTypeAssignments: Statement[] = [];
 
     /**
+     * `const __Ω<n> = [...]` statements: the packed program of a call-site type argument
+     * (`cast<T[]>(x)`), moved to the top of the file so that every call hands the SAME array to
+     * the runtime, whose resolved-type cache lives on that array (see `hoistCallSiteType`).
+     */
+    protected callSiteTypeStatements: Statement[] = [];
+    protected callSiteTypeCount = 0;
+    /** Per top-level statement: every name declared anywhere inside it (see `namesDeclaredInside`). */
+    protected declaredInsideCache = new WeakMap<Node, Set<string>>();
+
+    /**
      * Re-exports of __Ω symbols that need to be added when named re-exports are found.
      * For `export { X } from './module'`, we also need to re-export `__ΩX` if it exists.
      */
@@ -1059,6 +1069,15 @@ export class ReflectionTransformer implements CustomTransformer {
                 // instead of going through the Ω side-channel. This eliminates V8 hidden class transitions.
                 // If resolved but no ReceiveType, skip Ω entirely (no point setting it).
                 const callResult = this.resolveCallReceiveTypeInfo(node);
+                // Resolved target has no ReceiveType params — skip type passing entirely
+                if (callResult && callResult.kind === 'skip') return node;
+
+                // What is passed on is one module-level constant per type argument where that means
+                // the same thing (see hoistCallSiteType) — after the skip above, so that no constant
+                // is emitted for a call that passes nothing.
+                for (let i = 0; i < typeExpressions.length; i++) {
+                    if (!isIdentifier(typeExpressions[i])) typeExpressions[i] = this.hoistCallSiteType(node, node.typeArguments[i], typeExpressions[i]);
+                }
 
                 // The Ω-fallback read encoding (see the ReceiveType parameter `defaultValue` above) keys
                 // on the target's DECLARED type-param count: a single-type-param target reads bare `Ω`,
@@ -1073,10 +1092,6 @@ export class ReflectionTransformer implements CustomTransformer {
                 const packedTypeExpr: Expression = useArrayForm ? this.f.createArrayLiteralExpression(typeExpressions) : typeExpressions[0];
 
                 if (callResult) {
-                    if (callResult.kind === 'skip') {
-                        // Resolved target has no ReceiveType params — skip type passing entirely
-                        return node;
-                    }
                     // Direct passing: place type args at the correct parameter positions.
                     // Returns undefined if user already passed args at ReceiveType positions → fall through to Ω.
                     const newArgs = this.buildDirectPassingArgs(node.arguments || this.f.createNodeArray<Expression>(), typeExpressions, callResult.info);
@@ -1387,6 +1402,10 @@ export class ReflectionTransformer implements CustomTransformer {
         // This allows ReflectionFunction.from(fn) to work when called before the function declaration
         if (this.functionTypeAssignments.length > 0) {
             newTopStatements.push(...this.functionTypeAssignments);
+        }
+
+        if (this.callSiteTypeStatements.length > 0) {
+            newTopStatements.push(...this.callSiteTypeStatements);
         }
 
         // we want to keep "use strict", or "use client", etc at the very top
@@ -3486,6 +3505,135 @@ export class ReflectionTransformer implements CustomTransformer {
         const program = new CompilerProgram(type, this.sourceFile);
         this.extractPackStructOfType(type, program);
         return this.packOpsAndStack(program);
+    }
+
+    /**
+     * A type argument written at a call (`cast<CellWarning[]>(x)`, `typeOf<{ a: string }>()`) is
+     * packed where the call is. Left there, the packed array is a NEW array on every call, and
+     * the runtime's cache of the resolved type (`__type`, set on that array by
+     * `resolveReceiveType`) is never hit: the processor runs again on each call (about 15 µs).
+     *
+     * So the array is moved to a module-level constant, as a named type's `__Ω…` is — when that
+     * means the same thing. It does when the type argument names nothing that belongs to an
+     * enclosing scope: no type parameter of a function or class around the call, no type, class
+     * or variable declared inside one. Such a name is only in scope at the call, so its program
+     * stays there. Names the type argument declares itself (a mapped type's key, an `infer`, the
+     * type parameters of a function type) are its own.
+     *
+     * A call at module level runs once and is left as it is.
+     */
+    protected hoistCallSiteType(call: Node, typeArgument: TypeNode, packed: Expression): Expression {
+        // The top-level statement the call is in, and whether a function or a class body is between them.
+        let outer: Node | undefined = call;
+        let inFunctionOrClass = false;
+        while (outer && outer.parent && !isSourceFile(outer.parent)) {
+            outer = outer.parent;
+            if (ts.isFunctionLike(outer) || isClassDeclaration(outer) || isClassExpression(outer)) inFunctionOrClass = true;
+        }
+        if (!outer || !outer.parent || !isSourceFile(outer.parent)) return packed;
+        if (!inFunctionOrClass && !(ts.isFunctionLike(outer) || isClassDeclaration(outer))) return packed;
+
+        const declaredInside = this.namesDeclaredInside(outer);
+        let free = true;
+
+        /** The leftmost identifier of `a.b.c`; undefined for anything that is not a plain entity name. */
+        const leftmost = (name: Node): Identifier | undefined => {
+            let current = name;
+            while (ts.isQualifiedName(current) || isPropertyAccessExpression(current)) {
+                current = ts.isQualifiedName(current) ? current.left : current.expression;
+            }
+            return isIdentifier(current) ? current : undefined;
+        };
+
+        /** Whether `name`, read at `at`, is declared by the type argument itself, around `at`. */
+        const ownName = (at: Node, name: string): boolean => {
+            for (let current: Node | undefined = at; current && current !== typeArgument.parent; current = current.parent) {
+                if (ts.isMappedTypeNode(current) && getIdentifierName(current.typeParameter.name) === name) return true;
+                const typeParameters = (current as { typeParameters?: NodeArray<ts.TypeParameterDeclaration> }).typeParameters;
+                if (typeParameters && typeParameters.some(v => getIdentifierName(v.name) === name)) return true;
+                if (ts.isConditionalTypeNode(current)) {
+                    let inferred = false;
+                    const find = (node: Node): void => {
+                        if (ts.isInferTypeNode(node) && getIdentifierName(node.typeParameter.name) === name) inferred = true;
+                        if (!inferred) ts.forEachChild(node, find);
+                    };
+                    find(current.extendsType);
+                    if (inferred) return true;
+                }
+            }
+            return false;
+        };
+
+        const read = (at: Node, name: Node): void => {
+            const identifier = leftmost(name);
+            if (!identifier) {
+                free = false;
+                return;
+            }
+            const text = getIdentifierName(identifier);
+            if (ownName(at, text)) return;
+            if (declaredInside.has(text)) free = false;
+        };
+
+        const visit = (node: Node): void => {
+            if (!free) return;
+            if (node.kind === SyntaxKind.ThisType || node.kind === SyntaxKind.ThisKeyword) {
+                free = false;
+                return;
+            }
+            if (ts.isTypeReferenceNode(node)) read(node, node.typeName);
+            else if (ts.isTypeQueryNode(node)) read(node, node.exprName);
+            else if (ts.isExpressionWithTypeArguments(node)) read(node, node.expression);
+            else if (ts.isComputedPropertyName(node)) read(node, node.expression);
+            ts.forEachChild(node, visit);
+        };
+        visit(typeArgument);
+        if (!free) return packed;
+
+        const name = this.f.createIdentifier('__Ω' + this.callSiteTypeCount++);
+        this.callSiteTypeStatements.push(this.f.createVariableStatement(undefined, this.f.createVariableDeclarationList([this.f.createVariableDeclaration(name, undefined, undefined, packed)], NodeFlags.Const)));
+        return name;
+    }
+
+    /**
+     * Every name declared anywhere inside a top-level statement, the statement's own top-level
+     * names left out: type parameters, parameters, variables, and the functions, classes, types,
+     * enums and namespaces declared in it. Read from the syntax alone — a file that is only
+     * transpiled has no binder, and so no `locals`.
+     */
+    protected namesDeclaredInside(outer: Node): Set<string> {
+        let names = this.declaredInsideCache.get(outer);
+        if (names) return names;
+        names = new Set<string>();
+        const result = names;
+        const add = (name: Node | undefined): void => {
+            if (name && isIdentifier(name)) result.add(getIdentifierName(name));
+        };
+        const visit = (node: Node, topLevel: boolean): void => {
+            if (ts.isTypeParameterDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node)) {
+                add(node.name);
+            } else if (ts.isVariableDeclaration(node)) {
+                if (!topLevel) add(node.name);
+            } else if (
+                node !== outer &&
+                (isFunctionDeclaration(node) ||
+                    isFunctionExpression(node) ||
+                    isClassDeclaration(node) ||
+                    isClassExpression(node) ||
+                    ts.isInterfaceDeclaration(node) ||
+                    ts.isTypeAliasDeclaration(node) ||
+                    ts.isEnumDeclaration(node) ||
+                    ts.isModuleDeclaration(node))
+            ) {
+                add(node.name);
+            }
+            // A top-level `const a = …, b = …`: the declarations are the file's, what is under their initializers is not.
+            const childrenTopLevel = topLevel && (node === outer || ts.isVariableDeclarationList(node)) && (ts.isVariableStatement(node) || ts.isVariableDeclarationList(node));
+            ts.forEachChild(node, child => visit(child, childrenTopLevel));
+        };
+        visit(outer, true);
+        this.declaredInsideCache.set(outer, names);
+        return names;
     }
 
     /**

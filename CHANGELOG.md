@@ -5,6 +5,28 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 ## Unreleased
 
+### Type compiler: a type argument written at a call is one constant, not a new array per call
+
+`cast<Warning[]>(value)` inside a function was emitted with its packed type program at the
+call: a NEW array on every call. The runtime keeps the resolved type on that array
+(`resolveReceiveType`), so the cache never held and the processor ran on each call — about
+10 µs for `cast`, 4 µs for `is`. Consumers resolved their types by hand at module level
+(`castFunction<T>()`, `const T = typeOf<T>()`).
+
+The compiler now moves the packed program to a module-level `const __Ω<n>`, as a named type's
+`__Ω…` is, and the call passes that constant (`hoistCallSiteType` in `compiler.ts`). It does so
+only when the type argument names nothing that is in scope at the call alone: a type parameter
+of an enclosing function or class, a type, class or variable declared inside one, `this`. Names
+the type argument declares itself (a mapped type's key, an `infer`, a function type's type
+parameters) are its own. A call at module level runs once and is left as it was. The scopes are
+read from the syntax, so the single-file transpile (the `@deepkit/run` loader, the Vite plugin)
+does the same as a program build.
+
+Measured (`packages/type/benchmarks/call-site-type.ts`): `cast<Warning[]>(x)` 9,835 → 338 ns a
+call, `is<string | number | bigint>(x)` 3,973 → 39 ns; `castFunction` built once is 201 ns.
+Tests: `type-compiler/tests/call-site-type-hoisting.spec.ts` (18, each in both ways of running
+the compiler).
+
 ### BSON: a union of several array types is written and read by the member the array is
 
 The array half of the entry below. `getBSONSerializer<{ v: string[] | number[] }>()` gave every
